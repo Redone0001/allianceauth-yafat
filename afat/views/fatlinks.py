@@ -13,6 +13,7 @@ from eve_sde.models import ItemType, SolarSystem
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required, permission_required
 from django.core.handlers.wsgi import WSGIRequest
+from django.db import transaction
 from django.http import HttpResponse, HttpResponseRedirect, JsonResponse
 from django.shortcuts import redirect, render
 from django.urls import reverse
@@ -39,6 +40,7 @@ from afat.forms import (
     FleetSnapshot,
 )
 from afat.helper.fatlinks import (
+    close_esi_fleet,
     get_auto_esi_fleet_tracking_by_user,
     get_doctrines,
     get_esi_fleet_information_by_user,
@@ -400,153 +402,120 @@ def create_esi_fatlink_callback(  # pylint: disable=too-many-locals
     :rtype:
     """
 
-    # Check if there is a fleet
-    operation = esi.client.Fleets.GetCharactersCharacterIdFleet(
-        character_id=token.character_id, token=token
-    )
-
     try:
-
+        operation = esi.client.Fleets.GetCharactersCharacterIdFleet(
+            character_id=token.character_id, token=token
+        )
         fleet_from_esi = ESIHandler.result(operation=operation, use_etag=False)
-    except Exception:  # pylint: disable=broad-exception-caught
-        # Not in a fleet
+    except Exception as ex:  # pylint: disable=broad-exception-caught
+        logger.debug(
+            "Could not verify ESI fleet for character %s: %s", token.character_id, ex
+        )
+        fleet_from_esi = None
+
+    if fleet_from_esi is None:
         messages.warning(
             request=request,
             message=mark_safe(
                 s=_(
                     "<h4>Warning!</h4>"
-                    "<p>To use the ESI function, you need to be in fleet and you need "
-                    "to be the fleet boss! You can create a clickable FAT link and "
-                    "share it, if you like.</p>"
+                    "<p>ESI could not verify your current fleet. Check that the selected "
+                    "character is in fleet and try again.</p>"
                 )
             ),
         )
 
-        # Return to "Add FAT link" view
         return redirect(to="afat:fatlinks_add_fatlink")
 
-    # check if this character already has a fleet
-    creator_character = EveCharacter.objects.get(character_id=token.character_id)
-    registered_fleets_for_creator = FatLink.objects.select_related_default().filter(
-        is_esilink=True,
-        is_registered_on_esi=True,
-        character__character_name=creator_character.character_name,
-    )
-
-    fleet_already_registered = False
-    character_has_registered_fleets = False
-    registered_fleets_to_close = []
-
-    if registered_fleets_for_creator.count() > 0:
-        character_has_registered_fleets = True
-
-        for registered_fleet in registered_fleets_for_creator:
-            if registered_fleet.esi_fleet_id == fleet_from_esi.fleet_id:
-                # Character already has a fleet
-                fleet_already_registered = True
-            else:
-                registered_fleets_to_close.append(
-                    {"registered_fleet": registered_fleet}
-                )
-
-    # If the FC already has a fleet, and it is the same as already registered,
-    # just throw a warning
-    if fleet_already_registered is True:
-        messages.warning(
-            request=request,
-            message=mark_safe(
-                s=format_lazy(
-                    _(
-                        "<h4>Warning!</h4>"
-                        '<p>Fleet with ID "{fleet_id}" for your character '
-                        "{creator__character_name} has already been registered and "
-                        "pilots joining this fleet are automatically tracked.</p>"
-                    ),
-                    fleet_id=fleet_from_esi.fleet_id,
-                    creator__character_name=creator_character.character_name,
-                ),
-            ),
-        )
-
-        # Return to "Add FAT link" view
-        return redirect(to="afat:fatlinks_add_fatlink")
-
-    # If it's a new fleet, remove all former registered fleets, if there are any
-    if (
-        character_has_registered_fleets is True
-        and fleet_already_registered is False
-        and len(registered_fleets_to_close) > 0
-    ):
-        for registered_fleet_to_close in registered_fleets_to_close:
-            reason = (
-                f"FC has opened a new fleet with the "
-                f"character {creator_character.character_name}"
-            )
-
-            logger.info(
-                msg=(
-                    "Closing ESI FAT link with hash "
-                    f'"{registered_fleet_to_close["registered_fleet"].hash}". '
-                    f"Reason: {reason}"
-                )
-            )
-
-            registered_fleet_to_close["registered_fleet"].is_registered_on_esi = False
-            registered_fleet_to_close["registered_fleet"].save()
-
-    # Check if we deal with the fleet boss here
-    operation = esi.client.Fleets.GetFleetsFleetIdMembers(
-        fleet_id=fleet_from_esi.fleet_id, token=token
-    )
+    fleet_id = fleet_from_esi.fleet_id
     try:
-        esi_fleet_member = ESIHandler.result(operation=operation, use_etag=False)
-    except Exception:  # pylint: disable=broad-exception-caught
+        operation = esi.client.Fleets.GetFleetsFleetIdMembers(
+            fleet_id=fleet_id, token=token
+        )
+        roster = ESIHandler.fleet_roster(operation)
+    except Exception as ex:  # pylint: disable=broad-exception-caught
+        logger.debug("Could not read ESI roster for fleet %s: %s", fleet_id, ex)
+        roster = None
+
+    if roster is None:
         messages.warning(
             request=request,
             message=mark_safe(
                 s=_(
                     "<h4>Warning!</h4>"
-                    "<p>Not Fleet Boss! Only the fleet boss can utilize the ESI "
-                    "function. You can create a clickable FAT link and share it, "
-                    "if you like.</p>"
+                    "<p>ESI could not return the fleet roster. Check that the selected "
+                    "character is the fleet boss and try again.</p>"
                 )
             ),
         )
 
-        # Return to "Add FAT link" view
         return redirect(to="afat:fatlinks_add_fatlink")
 
-    creator_character = EveCharacter.objects.get(character_id=token.character_id)
+    with transaction.atomic():
+        creator_character = EveCharacter.objects.select_for_update().get(
+            character_id=token.character_id
+        )
+        registered_fleets = FatLink.objects.filter(
+            character=creator_character, is_esilink=True, is_registered_on_esi=True
+        )
+        if registered_fleets.filter(esi_fleet_id=fleet_id).exists():
+            messages.warning(
+                request=request,
+                message=mark_safe(
+                    s=format_lazy(
+                        _(
+                            "<h4>Warning!</h4>"
+                            '<p>Fleet with ID "{fleet_id}" for your character '
+                            "{creator__character_name} has already been registered and "
+                            "pilots joining this fleet are automatically tracked.</p>"
+                        ),
+                        fleet_id=fleet_id,
+                        creator__character_name=creator_character.character_name,
+                    ),
+                ),
+            )
 
-    # Create the fat link
-    fatlink = FatLink(
-        created=timezone.now(),
-        fleet=request.session["fatlink_form__name"],
-        doctrine=request.session["fatlink_form__doctrine"],
-        creator=request.user,
-        character=creator_character,
-        hash=fatlink_hash,
-        is_esilink=True,
-        is_registered_on_esi=True,
-        esi_fleet_id=fleet_from_esi.fleet_id,
-        fleet_type=request.session["fatlink_form__type"],
-    )
+            return redirect(to="afat:fatlinks_add_fatlink")
 
-    # Save it
-    fatlink.save()
+        fatlink = FatLink.objects.create(
+            created=timezone.now(),
+            fleet=request.session["fatlink_form__name"],
+            doctrine=request.session["fatlink_form__doctrine"],
+            creator=request.user,
+            character=creator_character,
+            hash=fatlink_hash,
+            is_esilink=True,
+            is_registered_on_esi=True,
+            esi_fleet_id=fleet_id,
+            fleet_type=request.session["fatlink_form__type"],
+        )
 
-    # Writing DB log
-    fleet_type = f"(Fleet type: {fatlink.fleet_type})" if fatlink.fleet_type else ""
+        fleet_type = f"(Fleet type: {fatlink.fleet_type})" if fatlink.fleet_type else ""
+        write_log(
+            request=request,
+            log_event=Log.Event.CREATE_FATLINK,
+            log_text=(
+                f'ESI FAT link with name "{fatlink.fleet}" '
+                f"{fleet_type} was created by {request.user}"
+            ),
+            fatlink_hash=fatlink.hash,
+        )
 
-    write_log(
-        request=request,
-        log_event=Log.Event.CREATE_FATLINK,
-        log_text=(
-            f'ESI FAT link with name "{request.session["fatlink_form__name"]}" '
-            f"{fleet_type} was created by {request.user}"
-        ),
-        fatlink_hash=fatlink.hash,
-    )
+        for old_fatlink in registered_fleets.exclude(pk=fatlink.pk):
+            close_esi_fleet(
+                fatlink=old_fatlink,
+                reason=(
+                    "FC has opened a new fleet with the character "
+                    f"{creator_character.character_name}"
+                ),
+            )
+
+        transaction.on_commit(
+            lambda: process_fats.delay(
+                data_list=roster, data_source="esi", fatlink_hash=fatlink.hash
+            ),
+            robust=True,
+        )
 
     logger.info(
         msg=(
@@ -559,13 +528,6 @@ def create_esi_fatlink_callback(  # pylint: disable=too-many-locals
     # Clear session
     del request.session["fatlink_form__name"]
     del request.session["fatlink_form__type"]
-
-    # Process fleet members in the background
-    process_fats.delay(
-        data_list=[fleet_member.dict() for fleet_member in esi_fleet_member],
-        data_source="esi",
-        fatlink_hash=fatlink_hash,
-    )
 
     messages.success(
         request=request,

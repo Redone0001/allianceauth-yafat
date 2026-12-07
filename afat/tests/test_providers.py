@@ -62,6 +62,21 @@ class TestESIHandlerResult(BaseTestCase):
     Test the ESIHandler.result method.
     """
 
+    def test_fetches_fleet_roster_without_shared_caching(self):
+        operation = MagicMock()
+        member = {"character_id": 1}
+        operation.result.return_value = [MagicMock(dict=lambda: member)]
+
+        self.assertEqual(ESIHandler.fleet_roster(operation), [member])
+
+        operation.result.assert_called_once_with(
+            use_etag=False,
+            return_response=False,
+            force_refresh=False,
+            use_cache=False,
+            store_cache=False,
+        )
+
     def test_returns_result_when_operation_succeeds(self):
         """
         Test returning an ESIHandler result.

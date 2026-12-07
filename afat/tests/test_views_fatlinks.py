@@ -7,6 +7,7 @@ import datetime as dt
 
 # from datetime import datetime, timedelta
 from http import HTTPStatus
+from inspect import unwrap
 from types import SimpleNamespace
 from unittest.mock import ANY, MagicMock, Mock, patch
 
@@ -24,6 +25,7 @@ from django.utils import timezone
 
 # Alliance Auth
 from allianceauth.eveonline.models import EveCharacter
+from esi.exceptions import HTTPClientError
 
 # Alliance Auth AFAT
 from afat.models import Duration, Fat, FatLink, Log
@@ -1237,6 +1239,95 @@ class TestAjaxGetFatsByFatlink(FatlinksViewTestCase):
         self.assertEqual(
             response.json(),
             [{"id": 1, "character": "Test Character", "shiptype": "Omen"}],
+        )
+
+
+class TestCreateEsiFatlink(FatlinksViewTestCase):
+    """Test manual ESI registration after character selection."""
+
+    def setUp(self):
+        self.request = RequestFactory().get("/")
+        self.request.user = self.user_with_add_fatlink
+        self.request.session = {
+            "fatlink_form__name": "New fleet",
+            "fatlink_form__type": "PvP",
+            "fatlink_form__doctrine": "",
+        }
+        self.request._messages = FallbackStorage(self.request)
+        self.token = SimpleNamespace(character_id=self.character_1004.character_id)
+        self.previous = FatLink.objects.create(
+            fleet="Previous fleet",
+            hash="previous_esi",
+            creator=self.request.user,
+            character=self.character_1004,
+            is_esilink=True,
+            is_registered_on_esi=True,
+            esi_fleet_id=111,
+        )
+
+    @patch(f"{MODULE_PATH}.process_fats.delay")
+    @patch(f"{MODULE_PATH}.esi")
+    def test_denied_roster_leaves_previous_link_active(
+        self, mock_esi, mock_process_fats
+    ):
+        operations = mock_esi.client.Fleets
+        operations.GetCharactersCharacterIdFleet.return_value.result.return_value = (
+            SimpleNamespace(fleet_id=222)
+        )
+        operations.GetFleetsFleetIdMembers.return_value.result.side_effect = (
+            HTTPClientError(HTTPStatus.FORBIDDEN, headers={}, data={})
+        )
+
+        response = unwrap(fatlinks_module.create_esi_fatlink_callback)(
+            self.request, self.token, "replacement"
+        )
+
+        self.assertEqual(response.url, reverse("afat:fatlinks_add_fatlink"))
+        self.previous.refresh_from_db()
+        self.assertTrue(self.previous.is_registered_on_esi)
+        self.assertFalse(FatLink.objects.filter(hash="replacement").exists())
+        mock_process_fats.assert_not_called()
+
+    @patch(f"{MODULE_PATH}.esi")
+    def test_unavailable_character_fleet_returns_to_add_view(self, mock_esi):
+        operations = mock_esi.client.Fleets
+        operations.GetCharactersCharacterIdFleet.return_value.result.return_value = None
+
+        response = unwrap(fatlinks_module.create_esi_fatlink_callback)(
+            self.request, self.token, "replacement"
+        )
+
+        self.assertEqual(response.url, reverse("afat:fatlinks_add_fatlink"))
+        self.previous.refresh_from_db()
+        self.assertTrue(self.previous.is_registered_on_esi)
+        operations.GetFleetsFleetIdMembers.assert_not_called()
+        self.assertFalse(FatLink.objects.filter(hash="replacement").exists())
+
+    @patch(f"{MODULE_PATH}.process_fats.delay")
+    @patch(f"{MODULE_PATH}.esi")
+    def test_verified_roster_replaces_previous_link(self, mock_esi, mock_process_fats):
+        operations = mock_esi.client.Fleets
+        operations.GetCharactersCharacterIdFleet.return_value.result.return_value = (
+            SimpleNamespace(fleet_id=222)
+        )
+        member = {"character_id": self.token.character_id}
+        operations.GetFleetsFleetIdMembers.return_value.result.return_value = [
+            MagicMock(dict=lambda: member)
+        ]
+
+        with self.captureOnCommitCallbacks(execute=True):
+            response = unwrap(fatlinks_module.create_esi_fatlink_callback)(
+                self.request, self.token, "replacement"
+            )
+
+        self.assertEqual(
+            response.url, reverse("afat:fatlinks_details_fatlink", args=["replacement"])
+        )
+        self.previous.refresh_from_db()
+        self.assertFalse(self.previous.is_registered_on_esi)
+        self.assertTrue(FatLink.objects.get(hash="replacement").is_registered_on_esi)
+        mock_process_fats.assert_called_once_with(
+            data_list=[member], data_source="esi", fatlink_hash="replacement"
         )
 
 

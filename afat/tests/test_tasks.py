@@ -5,21 +5,25 @@ Test cases for the task in the afat module.
 # Standard Library
 from datetime import datetime, timedelta
 from http import HTTPStatus
+from types import SimpleNamespace
 from unittest.mock import ANY, MagicMock, PropertyMock, patch
 
 # Third Party
 import kombu
 
+# Django
+from django.utils import timezone
+
 # Alliance Auth
 from allianceauth.eveonline.models import EveCharacter
-from esi.exceptions import HTTPClientError
+from esi.exceptions import HTTPClientError, HTTPServerError
 
 # Alliance Auth AFAT
+from afat.helper.fatlinks import close_esi_fleet
 from afat.models import EsiFleetAutoTracking, FatLink
 from afat.tasks import (
     _auto_detect_esi_fatlink,
     _check_for_esi_fleet,
-    _close_esi_fleet,
     _esi_fatlinks_error_handling,
     _process_esi_fatlink,
     auto_detect_esi_fatlinks,
@@ -133,6 +137,52 @@ class TestUpdateEsiFatlinks(BaseTestCase):
 
         mock_logger.debug.assert_called_once_with(msg="No ESI FAT links to process")
 
+    @patch("afat.tasks.process_fats.delay")
+    @patch("afat.tasks.esi")
+    @patch("esi.models.Token.get_token")
+    def test_unavailable_roster_does_not_interrupt_other_fleets(
+        self, mock_get_token, mock_esi, mock_process_fats
+    ):
+        character = EveCharacter.objects.get(character_id=1001)
+        user, _ = create_user_from_evecharacter(character_id=character.character_id)
+        healthy = FatLink.objects.create(
+            fleet="Healthy fleet",
+            creator=user,
+            character=character,
+            hash="healthy",
+            is_esilink=True,
+            is_registered_on_esi=True,
+            esi_fleet_id=1,
+        )
+        unavailable = FatLink.objects.create(
+            fleet="Unavailable fleet",
+            creator=user,
+            character=character,
+            hash="unavailable",
+            is_esilink=True,
+            is_registered_on_esi=True,
+            esi_fleet_id=2,
+        )
+        mock_esi.client.Fleets.GetCharactersCharacterIdFleet.return_value.result.side_effect = [
+            SimpleNamespace(fleet_id=2),
+            SimpleNamespace(fleet_id=1),
+        ]
+        member = {"character_id": character.character_id}
+        mock_esi.client.Fleets.GetFleetsFleetIdMembers.return_value.result.side_effect = [
+            None,
+            [MagicMock(dict=lambda: member)],
+        ]
+
+        update_esi_fatlinks()
+
+        unavailable.refresh_from_db()
+        self.assertTrue(unavailable.is_registered_on_esi)
+        self.assertEqual(unavailable.esi_error_count, 0)
+        self.assertEqual(mock_get_token.call_count, 2)
+        mock_process_fats.assert_called_once_with(
+            data_list=[member], data_source="esi", fatlink_hash=healthy.hash
+        )
+
 
 class TestProcessEsiFatlink(BaseTestCase):
     """
@@ -141,7 +191,7 @@ class TestProcessEsiFatlink(BaseTestCase):
 
     @patch("afat.utils.esi.__class__.client", new_callable=PropertyMock)
     @patch("afat.tasks._check_for_esi_fleet")
-    @patch("afat.tasks._close_esi_fleet")
+    @patch("afat.tasks.close_esi_fleet")
     @patch("afat.tasks.process_fats.delay")
     def test_processes_fatlink_with_valid_fleet(
         self, mock_process_fats, mock_close_fleet, mock_check_fleet, mock_client_prop
@@ -164,6 +214,9 @@ class TestProcessEsiFatlink(BaseTestCase):
         mock_fatlink = MagicMock()
         mock_fatlink.hash = "valid_hash"
         mock_fatlink.creator.profile.main_character = True
+        mock_fatlink.last_esi_error = FatLink.EsiError.FC_WRONG_FLEET
+        mock_fatlink.last_esi_error_time = timezone.now()
+        mock_fatlink.esi_error_count = 3
 
         mock_esi_fleet = {"fleet": MagicMock(fleet_id=12345), "token": MagicMock()}
         mock_check_fleet.return_value = mock_esi_fleet
@@ -178,10 +231,14 @@ class TestProcessEsiFatlink(BaseTestCase):
 
         mock_process_fats.assert_called_once()
         mock_close_fleet.assert_not_called()
+        self.assertEqual(mock_fatlink.esi_error_count, 0)
+        self.assertEqual(mock_fatlink.last_esi_error, "")
+        self.assertIsNone(mock_fatlink.last_esi_error_time)
+        mock_fatlink.save.assert_called_once()
 
     @patch("afat.utils.esi.__class__.client", new_callable=PropertyMock)
     @patch("afat.tasks._check_for_esi_fleet")
-    @patch("afat.tasks._close_esi_fleet")
+    @patch("afat.tasks.close_esi_fleet")
     def test_closes_fatlink_when_no_creator(
         self, mock_close_fleet, mock_check_fleet, mock_client_prop
     ):
@@ -224,7 +281,7 @@ class TestProcessEsiFatlink(BaseTestCase):
 
         mock_client = MagicMock()
         mock_client.Fleets.GetFleetsFleetIdMembers.return_value.result.side_effect = (
-            Exception
+            HTTPClientError(HTTPStatus.FORBIDDEN, headers={}, data={})
         )
         mock_client_prop.return_value = mock_client
 
@@ -234,9 +291,34 @@ class TestProcessEsiFatlink(BaseTestCase):
             error_key=FatLink.EsiError.NOT_FLEETBOSS, fatlink=mock_fatlink
         )
 
+    @patch("afat.tasks.esi")
+    @patch("afat.tasks._check_for_esi_fleet")
+    @patch("afat.tasks._esi_fatlinks_error_handling")
+    @patch("afat.tasks.process_fats.delay")
+    def test_does_not_count_transient_roster_errors(
+        self, mock_process_fats, mock_error_handling, mock_check_fleet, mock_esi
+    ):
+        fatlink = MagicMock()
+        mock_check_fleet.return_value = {
+            "fleet": SimpleNamespace(fleet_id=12345),
+            "token": MagicMock(),
+        }
+        result = mock_esi.client.Fleets.GetFleetsFleetIdMembers.return_value.result
+        for error in (
+            HTTPServerError(HTTPStatus.SERVICE_UNAVAILABLE, headers={}, data={}),
+            HTTPClientError(HTTPStatus.TOO_MANY_REQUESTS, headers={}, data={}),
+        ):
+            with self.subTest(status=error.status_code):
+                result.side_effect = error
+                _process_esi_fatlink(fatlink)
+
+        mock_error_handling.assert_not_called()
+        mock_process_fats.assert_not_called()
+        fatlink.save.assert_not_called()
+
     @patch("afat.utils.esi.__class__.client", new_callable=PropertyMock)
     @patch("afat.tasks._check_for_esi_fleet")
-    @patch("afat.tasks._close_esi_fleet")
+    @patch("afat.tasks.close_esi_fleet")
     def test_skips_processing_when_no_esi_fleet(
         self, mock_close_fleet, mock_check_fleet, mock_client_prop
     ):
@@ -344,6 +426,15 @@ class TestAutoDetectEsiFatlink(BaseTestCase):
         auto_tracking = EsiFleetAutoTracking.objects.create(
             user=self.user, character=self.character_1001
         )
+        previous = FatLink.objects.create(
+            fleet="Previous fleet",
+            hash="previous_auto",
+            creator=self.user,
+            character=self.character_1001,
+            is_esilink=True,
+            is_registered_on_esi=True,
+            esi_fleet_id=222,
+        )
         mock_token = MagicMock()
         mock_get_token.return_value = mock_token
         mock_esi_result.side_effect = [
@@ -359,13 +450,16 @@ class TestAutoDetectEsiFatlink(BaseTestCase):
             ],
         ]
 
-        fatlink = _auto_detect_esi_fatlink(auto_tracking=auto_tracking)
+        with self.captureOnCommitCallbacks(execute=True):
+            fatlink = _auto_detect_esi_fatlink(auto_tracking=auto_tracking)
 
         self.assertIsNotNone(fatlink)
         self.assertEqual(fatlink.hash, "auto_hash")
         self.assertTrue(fatlink.is_esilink)
         self.assertTrue(fatlink.is_registered_on_esi)
         self.assertEqual(fatlink.esi_fleet_id, 987654321)
+        previous.refresh_from_db()
+        self.assertFalse(previous.is_registered_on_esi)
         mock_get_token.assert_called_once_with(
             character_id=self.character_1001.character_id,
             scopes=["esi-fleets.read_fleet.v1"],
@@ -374,6 +468,44 @@ class TestAutoDetectEsiFatlink(BaseTestCase):
         mock_esi.client.Fleets.GetFleetsFleetIdMembers.assert_called_once()
         mock_get_hash.assert_called_once()
         mock_process_fats.assert_called_once()
+
+    @patch("afat.tasks.process_fats.delay")
+    @patch("afat.tasks.esi")
+    @patch("esi.models.Token.get_token")
+    def test_unverified_fleet_does_not_replace_active_tracking(
+        self, mock_get_token, mock_esi, mock_process_fats
+    ):
+        auto_tracking = EsiFleetAutoTracking.objects.create(
+            user=self.user, character=self.character_1001
+        )
+        active = FatLink.objects.create(
+            fleet="Active Fleet",
+            hash="active_auto",
+            creator=self.user,
+            character=self.character_1001,
+            is_esilink=True,
+            is_registered_on_esi=True,
+            esi_fleet_id=111,
+        )
+        mock_get_token.return_value = MagicMock()
+        mock_esi.client.Fleets.GetCharactersCharacterIdFleet.return_value.result.return_value = SimpleNamespace(
+            fleet_id=222
+        )
+        roster = mock_esi.client.Fleets.GetFleetsFleetIdMembers.return_value.result
+        roster.side_effect = [
+            HTTPClientError(HTTPStatus.FORBIDDEN, headers={}, data={}),
+            None,
+        ]
+
+        with self.captureOnCommitCallbacks(execute=True):
+            self.assertIsNone(_auto_detect_esi_fatlink(auto_tracking))
+            self.assertIsNone(_auto_detect_esi_fatlink(auto_tracking))
+
+        active.refresh_from_db()
+        self.assertTrue(active.is_registered_on_esi)
+        self.assertEqual(roster.call_count, 2)
+        self.assertFalse(FatLink.objects.filter(esi_fleet_id=222).exists())
+        mock_process_fats.assert_not_called()
 
     @patch("afat.tasks.process_fats.delay")
     @patch("afat.tasks.ESIHandler.result", return_value=None)
@@ -460,7 +592,7 @@ class TestEsiFatlinksErrorHandling(BaseTestCase):
     """
 
     @patch("afat.tasks.timezone.now")
-    @patch("afat.tasks._close_esi_fleet")
+    @patch("afat.tasks.close_esi_fleet")
     def test_handles_error_within_grace_period(self, mock_close_fleet, mock_now):
         """
         Test that the _esi_fatlinks_error_handling function handles the case when an error occurs within the grace period.
@@ -569,13 +701,13 @@ class TestEsiFatlinksErrorHandling(BaseTestCase):
 
 class TestCloseEsiFleet(BaseTestCase):
     """
-    Test cases for the _close_esi_fleet function.
+    Test cases for the close_esi_fleet function.
     """
 
-    @patch("afat.tasks.logger.info")
+    @patch("afat.helper.fatlinks.logger.info")
     def test_closes_fleet_successfully(self, mock_logger_info):
         """
-        Test that the _close_esi_fleet function closes the fleet successfully.
+        Test that the close_esi_fleet function closes the fleet successfully.
 
         :param mock_logger_info:
         :type mock_logger_info:
@@ -586,18 +718,20 @@ class TestCloseEsiFleet(BaseTestCase):
         fatlink = MagicMock(spec=FatLink)
         fatlink.hash = "test_hash"
 
-        _close_esi_fleet(fatlink=fatlink, reason="Test Reason")
+        close_esi_fleet(fatlink=fatlink, reason="Test Reason")
 
-        fatlink.is_registered_on_esi = False
-        fatlink.save.assert_called_once()
+        self.assertFalse(fatlink.is_registered_on_esi)
+        fatlink.save.assert_called_once_with(update_fields=["is_registered_on_esi"])
         mock_logger_info.assert_called_once_with(
-            msg='Closing ESI FAT link with hash "test_hash". Reason: Test Reason'
+            'Closing ESI FAT link with hash "%s". Reason: %s',
+            "test_hash",
+            "Test Reason",
         )
 
-    @patch("afat.tasks.logger.info")
+    @patch("afat.helper.fatlinks.logger.info")
     def test_handles_empty_reason(self, mock_logger_info):
         """
-        Test that the _close_esi_fleet function handles an empty reason.
+        Test that the close_esi_fleet function handles an empty reason.
 
         :param mock_logger_info:
         :type mock_logger_info:
@@ -608,18 +742,18 @@ class TestCloseEsiFleet(BaseTestCase):
         fatlink = MagicMock(spec=FatLink)
         fatlink.hash = "test_hash"
 
-        _close_esi_fleet(fatlink=fatlink, reason="")
+        close_esi_fleet(fatlink=fatlink, reason="")
 
-        fatlink.is_registered_on_esi = False
-        fatlink.save.assert_called_once()
+        self.assertFalse(fatlink.is_registered_on_esi)
+        fatlink.save.assert_called_once_with(update_fields=["is_registered_on_esi"])
         mock_logger_info.assert_called_once_with(
-            msg='Closing ESI FAT link with hash "test_hash". Reason: '
+            'Closing ESI FAT link with hash "%s". Reason: %s', "test_hash", ""
         )
 
-    @patch("afat.tasks.logger.info")
+    @patch("afat.helper.fatlinks.logger.info")
     def test_handles_none_reason(self, mock_logger_info):
         """
-        Test that the _close_esi_fleet function handles a None reason.
+        Test that the close_esi_fleet function handles a None reason.
 
         :param mock_logger_info:
         :type mock_logger_info:
@@ -630,12 +764,12 @@ class TestCloseEsiFleet(BaseTestCase):
         fatlink = MagicMock(spec=FatLink)
         fatlink.hash = "test_hash"
 
-        _close_esi_fleet(fatlink=fatlink, reason=None)
+        close_esi_fleet(fatlink=fatlink, reason=None)
 
-        fatlink.is_registered_on_esi = False
-        fatlink.save.assert_called_once()
+        self.assertFalse(fatlink.is_registered_on_esi)
+        fatlink.save.assert_called_once_with(update_fields=["is_registered_on_esi"])
         mock_logger_info.assert_called_once_with(
-            msg='Closing ESI FAT link with hash "test_hash". Reason: None'
+            'Closing ESI FAT link with hash "%s". Reason: %s', "test_hash", None
         )
 
 
@@ -810,7 +944,7 @@ class TestCheckForEsiFleet(BaseTestCase):
 
         self.assertIsNone(result)
         mock_error_handling.assert_called_once_with(
-            error_key=FatLink.EsiError.NO_FLEET, fatlink=mock_fatlink
+            error_key=FatLink.EsiError.NOT_IN_FLEET, fatlink=mock_fatlink
         )
 
     @patch("afat.utils.esi.__class__.client", new_callable=MagicMock)
@@ -844,9 +978,7 @@ class TestCheckForEsiFleet(BaseTestCase):
         result = _check_for_esi_fleet(fatlink=mock_fatlink)
 
         self.assertIsNone(result)
-        mock_error_handling.assert_called_once_with(
-            error_key=FatLink.EsiError.NO_FLEET, fatlink=mock_fatlink
-        )
+        mock_error_handling.assert_not_called()
 
     @patch("afat.utils.esi.__class__.client", new_callable=MagicMock)
     @patch("afat.tasks._esi_fatlinks_error_handling")
@@ -879,9 +1011,7 @@ class TestCheckForEsiFleet(BaseTestCase):
         result = _check_for_esi_fleet(fatlink=mock_fatlink)
 
         self.assertIsNone(result)
-        mock_error_handling.assert_called_once_with(
-            error_key=FatLink.EsiError.NO_FLEET, fatlink=mock_fatlink
-        )
+        mock_error_handling.assert_not_called()
 
     @patch("afat.utils.esi.__class__.client", new_callable=MagicMock)
     @patch("afat.tasks._esi_fatlinks_error_handling")
@@ -939,9 +1069,7 @@ class TestCheckForEsiFleet(BaseTestCase):
         result = _check_for_esi_fleet(fatlink=mock_fatlink)
 
         self.assertIsNone(result)
-        mock_error_handling.assert_called_once_with(
-            error_key=FatLink.EsiError.NO_FLEET, fatlink=mock_fatlink
-        )
+        mock_error_handling.assert_not_called()
 
 
 class TestProcessCharacterTask(BaseTestCase):

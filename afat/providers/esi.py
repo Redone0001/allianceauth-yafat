@@ -59,6 +59,7 @@ class ESIHandler:
         return_response: bool = False,
         force_refresh: bool = False,
         use_cache: bool = True,
+        raise_client_errors: bool = False,
         **extra,
     ) -> Any | tuple[Any, Response] | None:
         """
@@ -74,6 +75,8 @@ class ESIHandler:
         :type force_refresh: bool
         :param use_cache: Whether to use cached data.
         :type use_cache: bool
+        :param raise_client_errors: Whether to propagate HTTP client errors.
+        :type raise_client_errors: bool
         :param extra: Additional parameters to pass to the operation.
         :type extra: dict
         :return: The result of the ESI operation.
@@ -125,6 +128,9 @@ class ESIHandler:
 
             esi_result = None
         except (HTTPClientError, RequestError) as exc:
+            if raise_client_errors and isinstance(exc, HTTPClientError):
+                raise
+
             logger.error(msg=f"Error while fetching data from ESI: {str(exc)}")
 
             esi_result = None
@@ -134,3 +140,19 @@ class ESIHandler:
             return esi_result, response
 
         return esi_result
+
+    @classmethod
+    def fleet_roster(cls, operation: EsiOperation) -> list[dict] | None:
+        """Fetch a roster for the current token and serialize its member data."""
+
+        members = cls.result(
+            operation=operation,
+            use_etag=False,
+            use_cache=False,
+            store_cache=False,
+            raise_client_errors=True,
+        )
+        if members is None:
+            return None
+
+        return [member.dict() for member in members]

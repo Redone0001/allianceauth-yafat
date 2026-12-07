@@ -6,11 +6,24 @@ Helper functions for fat links view
 from django.db.models import Prefetch, QuerySet
 
 # Alliance Auth
-from allianceauth.authentication.admin import User
+from allianceauth.authentication.models import User
+from allianceauth.services.hooks import get_extension_logger
 
 # Alliance Auth AFAT
 from afat.app_settings import use_fittings_module_for_doctrines
 from afat.models import EsiFleetAutoTracking, FatLink
+from afat.providers.applogger import AppLogger
+
+logger = AppLogger(my_logger=get_extension_logger(name=__name__))
+
+
+def close_esi_fleet(fatlink: FatLink, reason: str) -> None:
+    """Stop ESI polling for a FAT link and log the reason."""
+
+    fatlink.is_registered_on_esi = False
+    fatlink.save(update_fields=["is_registered_on_esi"])
+
+    logger.info('Closing ESI FAT link with hash "%s". Reason: %s', fatlink.hash, reason)
 
 
 def get_esi_fleet_information_by_user(

@@ -4,6 +4,7 @@ Tasks
 
 # Standard Library
 from datetime import timedelta
+from http import HTTPStatus
 
 # Third Party
 import kombu
@@ -11,15 +12,18 @@ from celery import group, shared_task
 from eve_sde.models import ItemType, SolarSystem
 
 # Django
+from django.db import transaction
 from django.utils import timezone
 
 # Alliance Auth
+from allianceauth.eveonline.models import EveCharacter
 from allianceauth.services.hooks import get_extension_logger
 from allianceauth.services.tasks import QueueOnce
 from esi.exceptions import HTTPClientError
 from esi.models import Token
 
 # Alliance Auth AFAT
+from afat.helper.fatlinks import close_esi_fleet
 from afat.helper.tracking import record_fat_leave, record_fat_observation
 from afat.models import (
     EsiFleetAutoTracking,
@@ -41,6 +45,7 @@ ESI_TIMEOUT_ONCE_ERROR_LIMIT_REACHED = 60
 ESI_MAX_RETRIES = 3
 ESI_MAX_ERROR_COUNT = 3
 ESI_ERROR_GRACE_TIME = 75
+ESI_ERROR_FIELDS = ("last_esi_error", "last_esi_error_time", "esi_error_count")
 
 TASK_TIME_LIMIT = 120  # Stop after 2 minutes
 
@@ -215,27 +220,7 @@ def process_character(
         )
 
 
-def _close_esi_fleet(fatlink: FatLink, reason: str) -> None:
-    """
-    Closing ESI fleet
-
-    :param fatlink:
-    :type fatlink:
-    :param reason:
-    :type reason:
-    :return:
-    :rtype:
-    """
-
-    logger.info(
-        msg=f'Closing ESI FAT link with hash "{fatlink.hash}". Reason: {reason}'
-    )
-
-    fatlink.is_registered_on_esi = False
-    fatlink.save()
-
-
-def _esi_fatlinks_error_handling(error_key: str, fatlink: FatLink) -> None:
+def _esi_fatlinks_error_handling(error_key: FatLink.EsiError, fatlink: FatLink) -> None:
     """
     ESI error handling
 
@@ -250,24 +235,21 @@ def _esi_fatlinks_error_handling(error_key: str, fatlink: FatLink) -> None:
     time_now = timezone.now()
     grace_period = time_now - timedelta(seconds=ESI_ERROR_GRACE_TIME)
 
-    if (
+    same_recent_error = (
         fatlink.last_esi_error == error_key
+        and fatlink.last_esi_error_time is not None
         and fatlink.last_esi_error_time >= grace_period
-        and fatlink.esi_error_count >= ESI_MAX_ERROR_COUNT
-    ):
-        _close_esi_fleet(fatlink=fatlink, reason=error_key.label)
+    )
+
+    if same_recent_error and fatlink.esi_error_count >= ESI_MAX_ERROR_COUNT:
+        close_esi_fleet(fatlink=fatlink, reason=error_key.label)
 
         return
 
-    fatlink.esi_error_count = (
-        fatlink.esi_error_count + 1
-        if fatlink.last_esi_error == error_key
-        and fatlink.last_esi_error_time >= grace_period
-        else 1
-    )
+    fatlink.esi_error_count = fatlink.esi_error_count + 1 if same_recent_error else 1
     fatlink.last_esi_error = error_key
     fatlink.last_esi_error_time = time_now
-    fatlink.save()
+    fatlink.save(update_fields=ESI_ERROR_FIELDS)
 
     logger.info(
         msg=(
@@ -290,70 +272,63 @@ def _check_for_esi_fleet(fatlink: FatLink) -> dict | None:
     required_scopes = ["esi-fleets.read_fleet.v1"]
 
     fleet_commander_id = fatlink.character.character_id
-    esi_token = Token.get_token(character_id=fleet_commander_id, scopes=required_scopes)
-
-    operation = esi.client.Fleets.GetCharactersCharacterIdFleet(
-        character_id=fleet_commander_id, token=esi_token
-    )
-
     try:
-        fleet_from_esi = ESIHandler.result(operation=operation, use_etag=False)
-
-        logger.debug("Fleet from ESI: %s", fleet_from_esi)
-        logger.debug("FAT Link ESI fleet ID: %s", fatlink.esi_fleet_id)
-
-        if not fleet_from_esi:
-            logger.debug(
-                f'No ESI fleet found for fleet "{fatlink.fleet}" of {fatlink.character} '
-                f"(ESI ID: {fatlink.esi_fleet_id})."
-            )
-
-            _esi_fatlinks_error_handling(
-                error_key=FatLink.EsiError.NO_FLEET, fatlink=fatlink
-            )
-
-            return None
-
-        if fatlink.esi_fleet_id != fleet_from_esi.fleet_id:
-            logger.debug(
-                f'Fleet ID mismatch for fleet "{fatlink.fleet}" of {fatlink.character} '
-                f"(ESI ID: {fatlink.esi_fleet_id}): ESI fleet ID is {fleet_from_esi.fleet_id}."
-            )
-
-            _esi_fatlinks_error_handling(
-                error_key=FatLink.EsiError.FC_WRONG_FLEET, fatlink=fatlink
-            )
-
-            return None
-
-        return {"fleet": fleet_from_esi, "token": esi_token}
-    except HTTPClientError as ex:
-        logger.debug(
-            f'HTTPClientError while checking fleet "{fatlink.fleet}" of {fatlink.character} '
-            f"(ESI ID: {fatlink.esi_fleet_id}): {ex}"
+        esi_token = Token.get_token(
+            character_id=fleet_commander_id, scopes=required_scopes
         )
+        if not esi_token:
+            logger.warning(
+                'No ESI fleet token for %s while polling FAT link "%s"',
+                fatlink.character,
+                fatlink.hash,
+            )
 
-        # Handle the case where the fleet is not found
-        if ex.status_code == 404:
+            return None
+
+        operation = esi.client.Fleets.GetCharactersCharacterIdFleet(
+            character_id=fleet_commander_id, token=esi_token
+        )
+        fleet_from_esi = ESIHandler.result(
+            operation=operation, use_etag=False, raise_client_errors=True
+        )
+    except HTTPClientError as ex:
+        if ex.status_code == HTTPStatus.NOT_FOUND:
             _esi_fatlinks_error_handling(
                 error_key=FatLink.EsiError.NOT_IN_FLEET, fatlink=fatlink
             )
-        else:  # 400, 401, 402, 403 ?
-            _esi_fatlinks_error_handling(
-                error_key=FatLink.EsiError.NO_FLEET, fatlink=fatlink
+        else:
+            logger.warning(
+                'Could not check ESI fleet for FAT link "%s": %s', fatlink.hash, ex
             )
+
+        return None
     except Exception as ex:  # pylint: disable=broad-exception-caught
+        logger.warning(
+            'Could not check ESI fleet for FAT link "%s": %s', fatlink.hash, ex
+        )
+
+        return None
+
+    if fleet_from_esi is None:
+        logger.debug('No ESI fleet data for FAT link "%s"', fatlink.hash)
+
+        return None
+
+    if fatlink.esi_fleet_id != fleet_from_esi.fleet_id:
         logger.debug(
-            f'Unexpected error while checking fleet "{fatlink.fleet}" of {fatlink.character} '
-            f"(ESI ID: {fatlink.esi_fleet_id}): {ex}"
+            'FAT link "%s" tracks fleet %s, but %s is in fleet %s',
+            fatlink.hash,
+            fatlink.esi_fleet_id,
+            fatlink.character,
+            fleet_from_esi.fleet_id,
         )
-
-        # Handle any other errors that occur
         _esi_fatlinks_error_handling(
-            error_key=FatLink.EsiError.NO_FLEET, fatlink=fatlink
+            error_key=FatLink.EsiError.FC_WRONG_FLEET, fatlink=fatlink
         )
 
-    return None
+        return None
+
+    return {"fleet": fleet_from_esi, "token": esi_token}
 
 
 @shared_task()
@@ -369,8 +344,9 @@ def _process_esi_fatlink(fatlink: FatLink) -> None:
 
     logger.info(msg=f'Processing ESI FAT link with hash "{fatlink.hash}"')
 
-    if not fatlink.creator.profile.main_character:
-        _close_esi_fleet(fatlink=fatlink, reason="No FAT link creator available.")
+    profile = getattr(fatlink.creator, "profile", None)
+    if not profile or not profile.main_character or fatlink.character_id is None:
+        close_esi_fleet(fatlink=fatlink, reason="No FAT link creator available.")
 
         return
 
@@ -380,28 +356,51 @@ def _process_esi_fatlink(fatlink: FatLink) -> None:
     if not esi_fleet:
         return
 
-    # Check if we deal with the fleet boss here
-    operation = esi.client.Fleets.GetFleetsFleetIdMembers(
-        fleet_id=esi_fleet["fleet"].fleet_id,
-        token=esi_fleet["token"],
-    )
-
     try:
-        esi_fleet_member = ESIHandler.result(operation=operation, use_etag=False)
-    except Exception:  # pylint: disable=broad-exception-caught
-        _esi_fatlinks_error_handling(
-            error_key=FatLink.EsiError.NOT_FLEETBOSS, fatlink=fatlink
+        operation = esi.client.Fleets.GetFleetsFleetIdMembers(
+            fleet_id=esi_fleet["fleet"].fleet_id,
+            token=esi_fleet["token"],
+        )
+        roster = ESIHandler.fleet_roster(operation)
+    except HTTPClientError as ex:
+        if ex.status_code == HTTPStatus.FORBIDDEN:
+            _esi_fatlinks_error_handling(
+                error_key=FatLink.EsiError.NOT_FLEETBOSS, fatlink=fatlink
+            )
+        elif ex.status_code == HTTPStatus.NOT_FOUND:
+            _esi_fatlinks_error_handling(
+                error_key=FatLink.EsiError.NO_FLEET, fatlink=fatlink
+            )
+        else:
+            logger.warning(
+                'Could not fetch ESI roster for FAT link "%s": %s', fatlink.hash, ex
+            )
+
+        return
+    except Exception as ex:  # pylint: disable=broad-exception-caught
+        logger.warning(
+            'Could not fetch ESI roster for FAT link "%s": %s', fatlink.hash, ex
         )
 
         return
 
-    # Process fleet members
+    if roster is None:
+        logger.debug('No ESI roster data for FAT link "%s"', fatlink.hash)
+
+        return
+
+    if fatlink.esi_error_count or fatlink.last_esi_error or fatlink.last_esi_error_time:
+        fatlink.esi_error_count = 0
+        fatlink.last_esi_error = ""
+        fatlink.last_esi_error_time = None
+        fatlink.save(update_fields=ESI_ERROR_FIELDS)
+
     logger.debug(
         msg=f'Processing fleet members for ESI FAT link with hash "{fatlink.hash}"'
     )
 
     process_fats.delay(
-        data_list=[fleet_member.dict() for fleet_member in esi_fleet_member],
+        data_list=roster,
         data_source="esi",
         fatlink_hash=fatlink.hash,
     )
@@ -424,26 +423,20 @@ def _auto_detect_esi_fatlink(auto_tracking: EsiFleetAutoTracking) -> FatLink | N
         esi_token = Token.get_token(
             character_id=character.character_id, scopes=required_scopes
         )
-    except Exception as ex:  # pylint: disable=broad-exception-caught
-        logger.debug(
-            "No valid ESI fleet token for automatic tracking on %s: %s",
-            character,
-            ex,
+        if not esi_token:
+            logger.debug("No ESI fleet token for automatic tracking on %s", character)
+
+            return None
+
+        operation = esi.client.Fleets.GetCharactersCharacterIdFleet(
+            character_id=character.character_id, token=esi_token
         )
-
-        return None
-
-    operation = esi.client.Fleets.GetCharactersCharacterIdFleet(
-        character_id=character.character_id, token=esi_token
-    )
-
-    try:
-        fleet_from_esi = ESIHandler.result(operation=operation, use_etag=False)
+        fleet_from_esi = ESIHandler.result(
+            operation=operation, use_etag=False, raise_client_errors=True
+        )
     except HTTPClientError as ex:
-        if ex.status_code != 404:
-            logger.debug(
-                "Could not auto-detect ESI fleet for %s: %s", character, ex
-            )
+        if ex.status_code != HTTPStatus.NOT_FOUND:
+            logger.debug("Could not auto-detect ESI fleet for %s: %s", character, ex)
 
         return None
     except Exception as ex:  # pylint: disable=broad-exception-caught
@@ -451,91 +444,102 @@ def _auto_detect_esi_fatlink(auto_tracking: EsiFleetAutoTracking) -> FatLink | N
 
         return None
 
-    if not fleet_from_esi:
+    if fleet_from_esi is None:
         logger.debug("No ESI fleet found for automatic tracking on %s", character)
 
         return None
 
-    if FatLink.objects.filter(
-        is_esilink=True,
-        esi_fleet_id=fleet_from_esi.fleet_id,
-    ).exists():
+    fleet_id = fleet_from_esi.fleet_id
+    existing_fleet_links = FatLink.objects.filter(
+        is_esilink=True, esi_fleet_id=fleet_id
+    )
+    if existing_fleet_links.exists():
         logger.debug(
             "Auto-detected fleet %s for %s is already tracked",
-            fleet_from_esi.fleet_id,
+            fleet_id,
             character,
         )
 
         return None
 
-    operation = esi.client.Fleets.GetFleetsFleetIdMembers(
-        fleet_id=fleet_from_esi.fleet_id, token=esi_token
-    )
-
     try:
-        esi_fleet_member = ESIHandler.result(operation=operation, use_etag=False)
+        operation = esi.client.Fleets.GetFleetsFleetIdMembers(
+            fleet_id=fleet_id, token=esi_token
+        )
+        roster = ESIHandler.fleet_roster(operation)
     except Exception as ex:  # pylint: disable=broad-exception-caught
         logger.debug(
-            "Auto-detected fleet %s for %s, but character is not fleet boss: %s",
-            fleet_from_esi.fleet_id,
+            "Could not read roster for auto-detected fleet %s for %s: %s",
+            fleet_id,
             character,
             ex,
         )
 
         return None
 
-    open_fleets_for_character = FatLink.objects.filter(
-        character=character,
-        is_esilink=True,
-        is_registered_on_esi=True,
-    ).exclude(esi_fleet_id=fleet_from_esi.fleet_id)
-
-    for open_fleet in open_fleets_for_character:
-        _close_esi_fleet(
-            fatlink=open_fleet,
-            reason=(
-                "FC has opened a new automatically detected fleet "
-                f"with {character.character_name}"
-            ),
+    if roster is None:
+        logger.debug(
+            "No ESI roster for auto-detected fleet %s for %s", fleet_id, character
         )
+
+        return None
 
     now = timezone.now()
     fleet_name = (
         f"Auto ESI Fleet - {character.character_name} - "
         f"{timezone.localtime(now).strftime('%Y-%m-%d %H:%M')}"
     )
-    fatlink = FatLink.objects.create(
-        created=now,
-        fleet=fleet_name,
-        creator=auto_tracking.user,
-        character=character,
-        hash=get_hash_on_save(),
-        is_esilink=True,
-        is_registered_on_esi=True,
-        esi_fleet_id=fleet_from_esi.fleet_id,
-    )
+    with transaction.atomic():
+        # Serialize manual and automatic registrations for the same FC.
+        EveCharacter.objects.select_for_update().get(pk=character.pk)
+        if existing_fleet_links.exists():
+            return None
 
-    Log.objects.create(
-        user=auto_tracking.user,
-        log_event=Log.Event.CREATE_FATLINK,
-        log_text=(
-            f'Automatically created ESI FAT link "{fleet_name}" '
-            f"for {character.character_name}"
-        ),
-        fatlink_hash=fatlink.hash,
-    )
+        fatlink = FatLink.objects.create(
+            created=now,
+            fleet=fleet_name,
+            creator=auto_tracking.user,
+            character=character,
+            hash=get_hash_on_save(),
+            is_esilink=True,
+            is_registered_on_esi=True,
+            esi_fleet_id=fleet_id,
+        )
+
+        Log.objects.create(
+            user=auto_tracking.user,
+            log_event=Log.Event.CREATE_FATLINK,
+            log_text=(
+                f'Automatically created ESI FAT link "{fleet_name}" '
+                f"for {character.character_name}"
+            ),
+            fatlink_hash=fatlink.hash,
+        )
+
+        open_fleets_for_character = FatLink.objects.filter(
+            character=character, is_esilink=True, is_registered_on_esi=True
+        ).exclude(pk=fatlink.pk)
+        for open_fleet in open_fleets_for_character:
+            close_esi_fleet(
+                fatlink=open_fleet,
+                reason=(
+                    "FC has opened a new automatically detected fleet "
+                    f"with {character.character_name}"
+                ),
+            )
+
+        transaction.on_commit(
+            lambda: process_fats.delay(
+                data_list=roster, data_source="esi", fatlink_hash=fatlink.hash
+            ),
+            robust=True,
+        )
 
     logger.info(
         msg=(
             f'Automatically created ESI FAT link "{fatlink.hash}" '
-            f"for fleet {fleet_from_esi.fleet_id} from {character}"
+            f"for fleet {fleet_id} from {character}"
         )
-    )
-
-    process_fats.delay(
-        data_list=[fleet_member.dict() for fleet_member in esi_fleet_member],
-        data_source="esi",
-        fatlink_hash=fatlink.hash,
     )
 
     return fatlink
@@ -559,7 +563,12 @@ def auto_detect_esi_fatlinks() -> None:
     )
 
     for auto_tracking in auto_tracking_settings:
-        _auto_detect_esi_fatlink(auto_tracking=auto_tracking)
+        try:
+            _auto_detect_esi_fatlink(auto_tracking=auto_tracking)
+        except Exception:  # pylint: disable=broad-exception-caught
+            logger.exception(
+                "Could not process automatic ESI tracking for %s", auto_tracking
+            )
 
 
 @shared_task(**{**TASK_DEFAULT_KWARGS, "base": QueueOnce})
@@ -579,7 +588,10 @@ def update_esi_fatlinks() -> None:
         logger.debug("ESI FAT Links: %s", esi_fatlinks)
 
         for fatlink in esi_fatlinks:
-            _process_esi_fatlink(fatlink=fatlink)
+            try:
+                _process_esi_fatlink(fatlink=fatlink)
+            except Exception:  # pylint: disable=broad-exception-caught
+                logger.exception('Could not process ESI FAT link "%s"', fatlink.hash)
     else:
         logger.debug(msg="No ESI FAT links to process")
 
