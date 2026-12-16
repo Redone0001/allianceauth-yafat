@@ -5,6 +5,8 @@ AFAT Smart Filter
 # Standard Library
 import datetime
 from collections import defaultdict
+from itertools import groupby
+from operator import itemgetter
 
 # Third Party
 from eve_sde.models import ItemType
@@ -20,7 +22,13 @@ from allianceauth.authentication.models import CharacterOwnership, User
 from allianceauth.services.hooks import get_extension_logger
 
 # Alliance Auth AFAT
-from afat.models.afat import Fat, FatTrackingEvent, FleetRosterMember, FleetType
+from afat.models.afat import (
+    Fat,
+    FatTrackingEvent,
+    FleetRoster,
+    FleetRosterMember,
+    FleetType,
+)
 from afat.providers.applogger import AppLogger
 
 logger = AppLogger(my_logger=get_extension_logger(name=__name__))
@@ -246,32 +254,58 @@ class FleetCoattendanceFilter(BaseFilter):
             .values_list("owner_id", "count")
         )
 
-        # Older tracking history can establish who was observed at the same time
-        # on one link. Its change events only record part of a roster.
-        event_counts = (
-            FatTrackingEvent.objects.filter(
-                observed__range=(start, now),
-                source__in=(
-                    FatTrackingEvent.Source.ESI,
-                    FatTrackingEvent.Source.SNAPSHOT,
-                ),
+        peak_counts = self._historical_peak_counts(users, start, now)
+        for user_id, count in roster_counts.iterator():
+            peak_counts[user_id] = max(peak_counts.get(user_id, 0), count)
+        return peak_counts
+
+    @staticmethod
+    def _historical_peak_counts(users, start, end) -> dict[int, int]:
+        """Replay presence changes for fleets recorded before roster tracking."""
+        owner = "fat__character__character_ownership__user_id"
+        tracked_events = FatTrackingEvent.objects.filter(
+            observed__lte=end,
+            source__in=(
+                FatTrackingEvent.Source.ESI,
+                FatTrackingEvent.Source.SNAPSHOT,
+            ),
+        )
+        recorded_roster = FleetRoster.objects.filter(
+            fatlink_id=models.OuterRef("fat__fatlink_id")
+        )
+        # A fleet must have been observed in the window. Closing a legacy fleet
+        # did not always write leave events for the pilots still in it.
+        recent_fleets = (
+            tracked_events.filter(~models.Exists(recorded_roster), observed__gte=start)
+            .order_by()
+            .values("fat__fatlink_id")
+        )
+        events = (
+            tracked_events.filter(
+                fat__fatlink_id__in=recent_fleets,
                 fat__character__character_ownership__user__in=users,
             )
-            .exclude(event=FatTrackingEvent.Event.LEAVE)
-            .order_by()
-            .values(
-                "fat__character__character_ownership__user_id",
-                "fat__fatlink_id",
-                "observed",
-            )
-            .annotate(count=models.Count("fat__character_id", distinct=True))
-            .values_list("fat__character__character_ownership__user_id", "count")
+            .order_by(owner, "fat__fatlink_id", "observed", "pk")
+            .values_list(owner, "fat__fatlink_id", "observed", "fat_id", "event")
         )
 
         peak_counts: dict[int, int] = {}
-        for counts in (roster_counts, event_counts):
-            for user_id, count in counts.iterator():
-                peak_counts[user_id] = max(peak_counts.get(user_id, 0), count)
+        for (user_id, _fleet_id), fleet_events in groupby(
+            events.iterator(), key=itemgetter(0, 1)
+        ):
+            present = set()
+            peak = peak_counts.get(user_id, 0)
+            for observed, changes in groupby(fleet_events, key=itemgetter(2)):
+                # The previous state lasted into the window if this batch came
+                # after the cutoff. Apply the whole batch before counting again.
+                if observed > start:
+                    peak = max(peak, len(present))
+                for _owner, _link, _time, fat_id, event in changes:
+                    if event == FatTrackingEvent.Event.LEAVE:
+                        present.discard(fat_id)
+                    else:
+                        present.add(fat_id)
+            peak_counts[user_id] = max(peak, len(present))
         return peak_counts
 
     def process_filter(self, user: User) -> bool:

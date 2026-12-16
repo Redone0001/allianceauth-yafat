@@ -17,6 +17,7 @@ from allianceauth.authentication.signals import assign_state_on_active_change
 from allianceauth.eveonline.models import EveCharacter
 
 # Alliance Auth AFAT
+from afat.helper.tracking import record_fleet_roster
 from afat.models import Fat, FatLink, FatTrackingEvent, FleetCoattendanceFilter
 from afat.models.smart_filter import BaseFilter, FatsInTimeFilter, _get_threshold_date
 from afat.tasks import process_fats
@@ -25,6 +26,7 @@ from afat.tests.fixtures.utils import (
     add_character_to_user,
     create_user_from_evecharacter,
 )
+
 
 class TestBaseFilter(BaseTestCase):
     """
@@ -243,8 +245,11 @@ class TestFleetCoattendanceFilter(BaseTestCase):
     def setUpTestData(cls):
         cls.user, _ = create_user_from_evecharacter(1001)
         cls.other_user, _ = create_user_from_evecharacter(1003)
+        cls.main = cls.user.profile.main_character
         cls.alt = EveCharacter.objects.get(character_id=1002)
+        cls.second_alt = EveCharacter.objects.get(character_id=1004)
         add_character_to_user(cls.user, cls.alt)
+        add_character_to_user(cls.user, cls.second_alt)
         cls.fleet = FatLink.objects.create(
             fleet="Fleet", hash="fleet", creator=cls.user
         )
@@ -325,4 +330,77 @@ class TestFleetCoattendanceFilter(BaseTestCase):
         self.assertEqual(
             self.filter.audit_filter([self.other_user])[self.other_user.pk],
             {"message": 0, "check": False},
+        )
+
+    def _record_esi_event(self, fleet, character, observed, event):
+        """Create a tracking event without a saved roster."""
+        fat, _ = Fat.objects.get_or_create(fatlink=fleet, character=character)
+        FatTrackingEvent.objects.create(
+            fat=fat, observed=observed, event=event, source=FatTrackingEvent.Source.ESI
+        )
+
+    def test_counts_staggered_joins_in_a_historical_esi_fleet(self):
+        events = FatTrackingEvent.Event
+        start = django_timezone.now() - timedelta(days=1)
+        for minutes, character in enumerate((self.main, self.alt, self.second_alt)):
+            self._record_esi_event(
+                self.fleet, character, start + timedelta(minutes=minutes), events.JOIN
+            )
+        self._record_esi_event(
+            self.fleet, self.alt, start + timedelta(minutes=3), events.LEAVE
+        )
+
+        self.filter.characters_needed = 3
+        self.assertTrue(self.filter.process_filter(self.user))
+        self.assertEqual(
+            self.filter.audit_filter([self.user])[self.user.pk],
+            {"message": 3, "check": True},
+        )
+
+    def test_separates_fleets_and_respects_leaves_at_the_same_time_as_joins(self):
+        events = FatTrackingEvent.Event
+        start = django_timezone.now() - timedelta(days=1)
+        turnover = start + timedelta(minutes=1)
+        self._record_esi_event(self.fleet, self.main, start, events.JOIN)
+        self._record_esi_event(self.fleet, self.alt, turnover, events.JOIN)
+        self._record_esi_event(self.fleet, self.main, turnover, events.LEAVE)
+        self._record_esi_event(self.other_fleet, self.second_alt, turnover, events.JOIN)
+
+        self.assertFalse(self.filter.process_filter(self.user))
+        self.assertEqual(
+            self.filter.audit_filter([self.user])[self.user.pk],
+            {"message": 1, "check": False},
+        )
+
+    def test_counts_pre_window_joins_only_for_a_fleet_seen_in_the_window(self):
+        events = FatTrackingEvent.Event
+        now = django_timezone.now()
+        cutoff = now - timedelta(days=self.filter.days)
+        before_cutoff = cutoff - timedelta(minutes=1)
+        for character in (self.main, self.alt, self.second_alt):
+            self._record_esi_event(self.fleet, character, before_cutoff, events.JOIN)
+
+        with patch("afat.models.smart_filter.timezone.now", return_value=now):
+            self.assertFalse(self.filter.process_filter(self.user))
+            self._record_esi_event(self.fleet, self.second_alt, cutoff, events.LEAVE)
+            self._record_esi_event(
+                self.fleet, self.main, cutoff + timedelta(minutes=1), events.LEAVE
+            )
+            self.assertEqual(
+                self.filter.audit_filter([self.user])[self.user.pk],
+                {"message": 2, "check": True},
+            )
+
+    def test_uses_saved_rosters_for_fleets_with_asynchronous_events(self):
+        events = FatTrackingEvent.Event
+        start = django_timezone.now() - timedelta(days=1)
+        later = start + timedelta(minutes=1)
+        record_fleet_roster(self.fleet, [self.main.character_id], start)
+        record_fleet_roster(self.fleet, [self.alt.character_id], later)
+        self._record_esi_event(self.fleet, self.main, start, events.JOIN)
+        self._record_esi_event(self.fleet, self.alt, later, events.JOIN)
+
+        self.assertEqual(
+            self.filter.audit_filter([self.user])[self.user.pk],
+            {"message": 1, "check": False},
         )

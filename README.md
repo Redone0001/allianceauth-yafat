@@ -113,13 +113,14 @@ information, see below.
 
 Create this smart filter in Django admin, then attach it to a Secure Group. Set
 **Days** and **Characters needed**. For example, a 30-day window and a minimum of
-three characters requires one ESI roster or fleet snapshot containing at least
-three characters currently registered to that user. The audit shows the highest
-count from any single observation in the window.
+three characters requires at least three characters currently registered to the
+user to have been present together in one fleet. The audit shows the highest
+count in the window.
 
-Complete roster recording starts after the migration. Earlier tracking history
-contributes characters whose ESI or snapshot presence events share a fleet and
-timestamp. Older change events may capture only part of the roster.
+The filter uses saved ESI rosters and fleet snapshots when available. For older
+fleets with tracking events, it estimates overlap by replaying joins, leaves,
+and ship or system changes. A fleet must have a tracking event in the window
+for that history to count. Attendance credits alone do not establish overlap.
 
 ## Installation<a name="installation"></a>
 
