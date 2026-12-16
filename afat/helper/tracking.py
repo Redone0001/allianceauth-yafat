@@ -3,7 +3,10 @@ Fleet tracking helpers.
 """
 
 # Standard Library
+from collections.abc import Iterable
 from dataclasses import dataclass
+from datetime import datetime
+from hashlib import sha256
 
 # Third Party
 from eve_sde.models import ItemType, SolarSystem
@@ -16,7 +19,7 @@ from django.utils import timezone
 from allianceauth.eveonline.models import EveCharacter
 
 # Alliance Auth AFAT
-from afat.models import Fat, FatLink, FatTrackingEvent
+from afat.models import Fat, FatLink, FatTrackingEvent, FleetRoster, FleetRosterMember
 
 
 @dataclass(frozen=True)
@@ -217,6 +220,32 @@ def record_fat_leave(
         )
 
 
+@transaction.atomic
+def record_fleet_roster(
+    fatlink: FatLink, character_ids: Iterable[int], observed: datetime
+) -> None:
+    """Record pilots seen together, refreshing the date for a repeated roster."""
+    members = sorted(set(character_ids))
+    if not members:
+        return
+
+    fingerprint = sha256(",".join(map(str, members)).encode()).hexdigest()
+    roster, created = FleetRoster.objects.get_or_create(
+        fatlink=fatlink, fingerprint=fingerprint, defaults={"observed": observed}
+    )
+    if created:
+        FleetRosterMember.objects.bulk_create(
+            FleetRosterMember(roster=roster, eve_character_id=member)
+            for member in members
+        )
+    else:
+        # A delayed task can deliver an older observation of the same roster.
+        FleetRoster.objects.filter(pk=roster.pk, observed__lt=observed).update(
+            observed=observed
+        )
+
+
+@transaction.atomic
 def record_fleet_observation(
     fatlink: FatLink,
     observations: list[FleetMemberObservation],
@@ -271,5 +300,7 @@ def record_fleet_observation(
 
         if result.event:
             events.append(result.event)
+
+    record_fleet_roster(fatlink, current_character_ids, observed)
 
     return events

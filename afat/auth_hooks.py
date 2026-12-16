@@ -10,7 +10,7 @@ from allianceauth.services.hooks import MenuItemHook, UrlHook
 from afat import __title_translated__, urls
 from afat.app_settings import securegroups_installed
 from afat.constants import APP_BASE_URL
-from afat.models import FatsInTimeFilter
+from afat.models import FatsInTimeFilter, FleetCoattendanceFilter
 
 
 class AaAfatMenuItem(MenuItemHook):  # pylint: disable=too-few-public-methods
@@ -80,4 +80,4 @@ if securegroups_installed():
         :rtype: list
         """
 
-        return [FatsInTimeFilter]
+        return [FatsInTimeFilter, FleetCoattendanceFilter]

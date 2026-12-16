@@ -3,7 +3,7 @@ Tasks
 """
 
 # Standard Library
-from datetime import timedelta
+from datetime import datetime, timedelta
 from http import HTTPStatus
 
 # Third Party
@@ -24,7 +24,11 @@ from esi.models import Token
 
 # Alliance Auth AFAT
 from afat.helper.fatlinks import close_esi_fleet
-from afat.helper.tracking import record_fat_leave, record_fat_observation
+from afat.helper.tracking import (
+    record_fat_leave,
+    record_fat_observation,
+    record_fleet_roster,
+)
 from afat.models import (
     EsiFleetAutoTracking,
     Fat,
@@ -53,8 +57,14 @@ TASK_TIME_LIMIT = 120  # Stop after 2 minutes
 TASK_DEFAULT_KWARGS = {"time_limit": TASK_TIME_LIMIT, "max_retries": ESI_MAX_RETRIES}
 
 
-@shared_task(**{**TASK_DEFAULT_KWARGS}, **{"base": QueueOnce})
-def process_fats(data_list, data_source: str, fatlink_hash: str) -> None:
+@shared_task(
+    **TASK_DEFAULT_KWARGS,
+    base=QueueOnce,
+    once={"keys": ("data_list", "data_source", "fatlink_hash"), "graceful": True},
+)
+def process_fats(
+    data_list, data_source: str, fatlink_hash: str, observed: datetime | None = None
+) -> None:
     """
     Process FAT link data
 
@@ -64,6 +74,8 @@ def process_fats(data_list, data_source: str, fatlink_hash: str) -> None:
     :type data_source:
     :param fatlink_hash:
     :type fatlink_hash:
+    :param observed: When the roster was fetched.
+    :type observed:
     :return:
     :rtype:
     """
@@ -71,8 +83,10 @@ def process_fats(data_list, data_source: str, fatlink_hash: str) -> None:
     data_list = list(data_list)
 
     if data_source == "esi":
-        _record_missing_esi_members_as_left(
-            data_list=data_list, fatlink_hash=fatlink_hash
+        _record_esi_roster(
+            data_list=data_list,
+            fatlink_hash=fatlink_hash,
+            observed=observed or timezone.now(),
         )
 
         logger.info(
@@ -114,28 +128,20 @@ def process_fats(data_list, data_source: str, fatlink_hash: str) -> None:
         )
 
 
-def _record_missing_esi_members_as_left(data_list, fatlink_hash: str) -> None:
-    """
-    Mark pilots as left when they disappear from a complete ESI fleet member list.
-
-    :param data_list:
-    :type data_list:
-    :param fatlink_hash:
-    :type fatlink_hash:
-    :return:
-    :rtype:
-    """
+def _record_esi_roster(data_list, fatlink_hash: str, observed: datetime) -> None:
+    """Record pilots seen together and mark pilots missing from this roster as left."""
 
     try:
         link = FatLink.objects.get(hash=fatlink_hash)
     except FatLink.DoesNotExist:
         logger.warning(
-            f'FAT link with hash "{fatlink_hash}" does not exist, skipping leave detection'
+            f'FAT link with hash "{fatlink_hash}" does not exist, skipping roster recording'
         )
 
         return
 
     current_character_ids = {char["character_id"] for char in data_list}
+    record_fleet_roster(link, current_character_ids, observed)
     existing_fats = (
         Fat.objects.select_related_default()
         .filter(fatlink=link)
@@ -389,6 +395,7 @@ def _process_esi_fatlink(fatlink: FatLink) -> None:
 
         return
 
+    observed = timezone.now()
     if fatlink.esi_error_count or fatlink.last_esi_error or fatlink.last_esi_error_time:
         fatlink.esi_error_count = 0
         fatlink.last_esi_error = ""
@@ -403,6 +410,7 @@ def _process_esi_fatlink(fatlink: FatLink) -> None:
         data_list=roster,
         data_source="esi",
         fatlink_hash=fatlink.hash,
+        observed=observed,
     )
 
 
@@ -530,7 +538,10 @@ def _auto_detect_esi_fatlink(auto_tracking: EsiFleetAutoTracking) -> FatLink | N
 
         transaction.on_commit(
             lambda: process_fats.delay(
-                data_list=roster, data_source="esi", fatlink_hash=fatlink.hash
+                data_list=roster,
+                data_source="esi",
+                fatlink_hash=fatlink.hash,
+                observed=now,
             ),
             robust=True,
         )

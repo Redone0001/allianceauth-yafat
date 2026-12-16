@@ -1327,7 +1327,10 @@ class TestCreateEsiFatlink(FatlinksViewTestCase):
         self.assertFalse(self.previous.is_registered_on_esi)
         self.assertTrue(FatLink.objects.get(hash="replacement").is_registered_on_esi)
         mock_process_fats.assert_called_once_with(
-            data_list=[member], data_source="esi", fatlink_hash="replacement"
+            data_list=[member],
+            data_source="esi",
+            fatlink_hash="replacement",
+            observed=ANY,
         )
 
 

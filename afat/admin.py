@@ -22,6 +22,7 @@ from afat.models import (
     FatLink,
     FatTrackingEvent,
     FatsInTimeFilter,
+    FleetCoattendanceFilter,
     FleetType,
     Log,
     Setting,
@@ -421,5 +422,12 @@ class FatsInTimeFilterAdmin(admin.ModelAdmin):
         return ", ".join([ship_class.name for ship_class in obj.ship_classes.all()])
 
 
+class FleetCoattendanceFilterAdmin(admin.ModelAdmin):
+    """Configure the fleet co-attendance filter."""
+
+    list_display = ("name", "description", "days", "characters_needed")
+
+
 if securegroups_installed():
     admin.site.register(FatsInTimeFilter, FatsInTimeFilterAdmin)
+    admin.site.register(FleetCoattendanceFilter, FleetCoattendanceFilterAdmin)

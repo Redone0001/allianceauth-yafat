@@ -12,6 +12,8 @@ from afat.models.afat import (
     Fat,
     FatLink,
     FatTrackingEvent,
+    FleetRoster,
+    FleetRosterMember,
     FleetType,
     General,
     Log,
@@ -19,4 +21,4 @@ from afat.models.afat import (
     get_hash_on_save,
     get_sentinel_user,
 )
-from afat.models.smart_filter import FatsInTimeFilter
+from afat.models.smart_filter import FatsInTimeFilter, FleetCoattendanceFilter

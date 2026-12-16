@@ -10,7 +10,9 @@ from collections import defaultdict
 from eve_sde.models import ItemType
 
 # Django
+from django.core.validators import MinValueValidator
 from django.db import models
+from django.utils import timezone
 from django.utils.translation import gettext_lazy as _
 
 # Alliance Auth
@@ -18,7 +20,7 @@ from allianceauth.authentication.models import CharacterOwnership, User
 from allianceauth.services.hooks import get_extension_logger
 
 # Alliance Auth AFAT
-from afat.models.afat import Fat, FleetType
+from afat.models.afat import Fat, FatTrackingEvent, FleetRosterMember, FleetType
 from afat.providers.applogger import AppLogger
 
 logger = AppLogger(my_logger=get_extension_logger(name=__name__))
@@ -201,4 +203,82 @@ class FatsInTimeFilter(BaseFilter):
                 pass_fail = True
             output[u] = {"message": len(fat_list), "check": pass_fail}
 
+        return output
+
+
+class FleetCoattendanceFilter(BaseFilter):
+    """Match users whose characters were observed together in one fleet."""
+
+    days = models.PositiveIntegerField(
+        default=30,
+        validators=[MinValueValidator(1)],
+        help_text=_("The number of days to look back for fleet observations."),
+    )
+    characters_needed = models.PositiveIntegerField(
+        default=2,
+        validators=[MinValueValidator(1)],
+        help_text=_(
+            "The minimum number of characters owned by one user that must be seen together in a fleet."
+        ),
+    )
+
+    class Meta:
+        verbose_name = _("Smart Filter: Characters seen together in fleet")
+        verbose_name_plural = verbose_name
+
+    def _peak_counts(self, users) -> dict[int, int]:
+        """Find the largest roster count for each user in the lookback window."""
+        now = timezone.now()
+        start = now - datetime.timedelta(days=self.days)
+        ownerships = CharacterOwnership.objects.filter(user__in=users)
+        roster_owner = ownerships.filter(
+            character__character_id=models.OuterRef("eve_character_id")
+        ).values("user_id")
+
+        roster_counts = (
+            FleetRosterMember.objects.filter(
+                roster__observed__range=(start, now),
+                eve_character_id__in=ownerships.values("character__character_id"),
+            )
+            .annotate(owner_id=models.Subquery(roster_owner))
+            .values("owner_id", "roster_id")
+            .annotate(count=models.Count("pk"))
+            .values_list("owner_id", "count")
+        )
+
+        # Older tracking history can establish who was observed at the same time
+        # on one link. Its change events only record part of a roster.
+        event_counts = (
+            FatTrackingEvent.objects.filter(
+                observed__range=(start, now),
+                source__in=(
+                    FatTrackingEvent.Source.ESI,
+                    FatTrackingEvent.Source.SNAPSHOT,
+                ),
+                fat__character__character_ownership__user__in=users,
+            )
+            .exclude(event=FatTrackingEvent.Event.LEAVE)
+            .order_by()
+            .values(
+                "fat__character__character_ownership__user_id",
+                "fat__fatlink_id",
+                "observed",
+            )
+            .annotate(count=models.Count("fat__character_id", distinct=True))
+            .values_list("fat__character__character_ownership__user_id", "count")
+        )
+
+        peak_counts: dict[int, int] = {}
+        for counts in (roster_counts, event_counts):
+            for user_id, count in counts.iterator():
+                peak_counts[user_id] = max(peak_counts.get(user_id, 0), count)
+        return peak_counts
+
+    def process_filter(self, user: User) -> bool:
+        return self._peak_counts([user]).get(user.pk, 0) >= self.characters_needed
+
+    def audit_filter(self, users) -> dict:
+        output = defaultdict(lambda: {"message": 0, "check": False})
+        for user_id, peak in self._peak_counts(users).items():
+            output[user_id] = {"message": peak, "check": peak >= self.characters_needed}
         return output

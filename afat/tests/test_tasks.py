@@ -180,7 +180,10 @@ class TestUpdateEsiFatlinks(BaseTestCase):
         self.assertEqual(unavailable.esi_error_count, 0)
         self.assertEqual(mock_get_token.call_count, 2)
         mock_process_fats.assert_called_once_with(
-            data_list=[member], data_source="esi", fatlink_hash=healthy.hash
+            data_list=[member],
+            data_source="esi",
+            fatlink_hash=healthy.hash,
+            observed=ANY,
         )
 
 

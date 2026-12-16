@@ -30,6 +30,7 @@ ______________________________________________________________________
   - [Fat Link Details](#fat-link-details)
   - [Add Fat Link View for FCs](#add-fat-link-view-for-fcs)
   - [Smart Filter: FATs in Time Period](#smart-filter-fats-in-time-period)
+  - [Characters seen together in fleet](#characters-seen-together-in-fleet)
 - [Installation](#installation)
   - [Bare Metal Installation](#bare-metal-installation)
     - [Step 1: Install the App](#step-1-install-the-app)
@@ -78,8 +79,9 @@ ______________________________________________________________________
   - Re-open FAT link
   - Manually add pilot to FAT link
   - Remove pilot from FAT link
-- Smart filter for integration with [Secure Groups](https://github.com/Solar-Helix-Independent-Transport/allianceauth-secure-groups)
+- Smart filters for integration with [Secure Groups](https://github.com/Solar-Helix-Independent-Transport/allianceauth-secure-groups)
   - FATs in time period
+  - Characters seen together in fleet
 
 AFAT will work alongside the built-in native FAT System and ImicusFAT.
 However, data doesn't share, but you can migrate their data to AFAT, for more
@@ -106,6 +108,18 @@ information, see below.
 ### Smart Filter: FATs in Time Period<a name="smart-filter-fats-in-time-period"></a>
 
 ![Smart Filter: FATs in Time Period](https://raw.githubusercontent.com/ppfeufer/allianceauth-afat/master/docs/images/smart-filter-fats-in-time.png "Smart Filter: FATs in Time Period")
+
+### Characters seen together in fleet
+
+Create this smart filter in Django admin, then attach it to a Secure Group. Set
+**Days** and **Characters needed**. For example, a 30-day window and a minimum of
+three characters requires one ESI roster or fleet snapshot containing at least
+three characters currently registered to that user. The audit shows the highest
+count from any single observation in the window.
+
+Complete roster recording starts after the migration. Earlier tracking history
+contributes characters whose ESI or snapshot presence events share a fleet and
+timestamp. Older change events may capture only part of the roster.
 
 ## Installation<a name="installation"></a>
 

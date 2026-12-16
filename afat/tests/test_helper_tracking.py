@@ -14,7 +14,7 @@ from afat.helper.tracking import (
     record_fat_observation,
     record_fleet_observation,
 )
-from afat.models import Fat, FatLink, FatTrackingEvent
+from afat.models import Fat, FatLink, FatTrackingEvent, FleetRoster
 from afat.tests import BaseTestCase
 from afat.tests.fixtures.utils import create_user_from_evecharacter
 
@@ -168,11 +168,20 @@ class TestTrackingHelpers(BaseTestCase):
             solar_system=self.system_one,
             ship=self.ship_one,
         )
-        record_fleet_observation(
+        initial_events = record_fleet_observation(
             fatlink=self.fatlink,
             observations=[observation],
             source=FatTrackingEvent.Source.SNAPSHOT,
         )
+        roster = FleetRoster.objects.get(fatlink=self.fatlink)
+        self.assertEqual(roster.observed, initial_events[0].observed)
+        self.assertEqual(
+            list(
+                roster.fleetrostermember_set.values_list("eve_character_id", flat=True)
+            ),
+            [self.character_1002.character_id],
+        )
+
         leave_events = record_fleet_observation(
             fatlink=self.fatlink,
             observations=[],
@@ -189,6 +198,8 @@ class TestTrackingHelpers(BaseTestCase):
 
         self.assertEqual(leave_events[0].event, FatTrackingEvent.Event.LEAVE)
         self.assertEqual(rejoin_events[0].event, FatTrackingEvent.Event.JOIN)
+        roster.refresh_from_db()
+        self.assertEqual(roster.observed, rejoin_events[0].observed)
         self.assertEqual(
             events,
             [

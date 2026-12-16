@@ -32,6 +32,7 @@ from afat.models import (
     FatLink,
     FatTrackingEvent,
     FatsInTimeFilter,
+    FleetCoattendanceFilter,
     FleetType,
     Log,
     Setting,
@@ -484,6 +485,7 @@ class TestFatsInTimeFilterAdmin(BaseTestCase):
             Setting,
             Doctrine,
             FatsInTimeFilter,
+            FleetCoattendanceFilter,
         ):
             try:
                 admin.site.unregister(model)
@@ -500,6 +502,7 @@ class TestFatsInTimeFilterAdmin(BaseTestCase):
                 importlib.reload(admin_module)
 
         self.assertIn(FatsInTimeFilter, admin.site._registry)
+        self.assertIn(FleetCoattendanceFilter, admin.site._registry)
 
         # Cleanup: reload original module to restore state
         admin_orig = sys.modules.get("afat.admin")
@@ -515,6 +518,7 @@ class TestFatsInTimeFilterAdmin(BaseTestCase):
                 Setting,
                 Doctrine,
                 FatsInTimeFilter,
+                FleetCoattendanceFilter,
             ):
                 try:
                     admin.site.unregister(model)
@@ -543,6 +547,7 @@ class TestFatsInTimeFilterAdmin(BaseTestCase):
             Setting,
             Doctrine,
             FatsInTimeFilter,
+            FleetCoattendanceFilter,
         ):
             try:
                 admin.site.unregister(model)
@@ -558,6 +563,7 @@ class TestFatsInTimeFilterAdmin(BaseTestCase):
                 importlib.reload(admin_module)
 
         self.assertNotIn(FatsInTimeFilter, admin.site._registry)
+        self.assertNotIn(FleetCoattendanceFilter, admin.site._registry)
 
         # Cleanup: reload original module to restore state
         admin_orig = sys.modules.get("afat.admin")
@@ -573,6 +579,7 @@ class TestFatsInTimeFilterAdmin(BaseTestCase):
                 Setting,
                 Doctrine,
                 FatsInTimeFilter,
+                FleetCoattendanceFilter,
             ):
                 try:
                     admin.site.unregister(model)

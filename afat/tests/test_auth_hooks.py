@@ -8,7 +8,7 @@ import sys
 from unittest.mock import patch
 
 # Alliance Auth AFAT
-from afat.models import FatsInTimeFilter
+from afat.models import FatsInTimeFilter, FleetCoattendanceFilter
 from afat.tests import BaseTestCase
 
 
@@ -36,7 +36,7 @@ class TestResgisterSecureGroupsFilters(BaseTestCase):
         import afat.auth_hooks as ah
 
         self.assertTrue(hasattr(ah, "filters"))
-        self.assertEqual(ah.filters(), [FatsInTimeFilter])
+        self.assertEqual(ah.filters(), [FatsInTimeFilter, FleetCoattendanceFilter])
 
         # Cleanup
         sys.modules.pop("afat.auth_hooks", None)

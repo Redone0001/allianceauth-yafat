@@ -451,6 +451,7 @@ def create_esi_fatlink_callback(  # pylint: disable=too-many-locals
 
         return redirect(to="afat:fatlinks_add_fatlink")
 
+    observed = timezone.now()
     with transaction.atomic():
         creator_character = EveCharacter.objects.select_for_update().get(
             character_id=token.character_id
@@ -512,7 +513,10 @@ def create_esi_fatlink_callback(  # pylint: disable=too-many-locals
 
         transaction.on_commit(
             lambda: process_fats.delay(
-                data_list=roster, data_source="esi", fatlink_hash=fatlink.hash
+                data_list=roster,
+                data_source="esi",
+                fatlink_hash=fatlink.hash,
+                observed=observed,
             ),
             robust=True,
         )

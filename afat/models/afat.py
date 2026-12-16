@@ -533,6 +533,37 @@ class FatTrackingEvent(models.Model):
         return f"{self.fat} - {self.get_event_display()} @ {self.observed}"
 
 
+class FleetRoster(models.Model):
+    """The latest observation of a distinct set of pilots on a FAT link."""
+
+    fatlink = models.ForeignKey(FatLink, on_delete=models.CASCADE)
+    fingerprint = models.CharField(max_length=64)
+    observed = models.DateTimeField(db_index=True)
+
+    class Meta:
+        default_permissions = ()
+        constraints = [
+            models.UniqueConstraint(
+                fields=("fatlink", "fingerprint"), name="afat_fleet_roster_unique"
+            )
+        ]
+
+
+class FleetRosterMember(models.Model):
+    """An EVE character seen in a roster, including pilots without Auth accounts."""
+
+    roster = models.ForeignKey(FleetRoster, on_delete=models.CASCADE)
+    eve_character_id = models.BigIntegerField(db_index=True)
+
+    class Meta:
+        default_permissions = ()
+        constraints = [
+            models.UniqueConstraint(
+                fields=("roster", "eve_character_id"), name="afat_roster_member_unique"
+            )
+        ]
+
+
 # AFat Log Model
 class Log(models.Model):
     """

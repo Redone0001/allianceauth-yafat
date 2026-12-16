@@ -9,15 +9,22 @@ from unittest.mock import MagicMock, patch
 # Django
 from django.contrib.auth.models import User as BaseAuthUser
 from django.db.models.signals import pre_save
+from django.utils import timezone as django_timezone
 
 # Alliance Auth
 from allianceauth.authentication.models import CharacterOwnership, User
 from allianceauth.authentication.signals import assign_state_on_active_change
+from allianceauth.eveonline.models import EveCharacter
 
 # Alliance Auth AFAT
+from afat.models import Fat, FatLink, FatTrackingEvent, FleetCoattendanceFilter
 from afat.models.smart_filter import BaseFilter, FatsInTimeFilter, _get_threshold_date
+from afat.tasks import process_fats
 from afat.tests import BaseTestCase
-
+from afat.tests.fixtures.utils import (
+    add_character_to_user,
+    create_user_from_evecharacter,
+)
 
 class TestBaseFilter(BaseTestCase):
     """
@@ -227,3 +234,95 @@ class TestFatsInTimeFilter(BaseTestCase):
         self.assertFalse(result[1]["check"])
         self.assertEqual(result[2]["message"], 0)
         self.assertFalse(result[2]["check"])
+
+
+class TestFleetCoattendanceFilter(BaseTestCase):
+    """Test attendance counts using saved rosters and historical events."""
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.user, _ = create_user_from_evecharacter(1001)
+        cls.other_user, _ = create_user_from_evecharacter(1003)
+        cls.alt = EveCharacter.objects.get(character_id=1002)
+        add_character_to_user(cls.user, cls.alt)
+        cls.fleet = FatLink.objects.create(
+            fleet="Fleet", hash="fleet", creator=cls.user
+        )
+        cls.other_fleet = FatLink.objects.create(
+            fleet="Other fleet", hash="other-fleet", creator=cls.user
+        )
+        cls.filter = FleetCoattendanceFilter(days=7, characters_needed=2)
+
+    @patch("afat.tasks.group")
+    def test_counts_the_peak_per_user_and_expires_old_rosters(self, _group):
+        now = django_timezone.now()
+        earlier = now - timedelta(days=8)
+        recent = now - timedelta(days=1)
+        together = [1001, 1002, 1003, 1002]
+
+        def observe(fleet, character_ids, observed):
+            process_fats(
+                [
+                    {
+                        "character_id": character_id,
+                        "solar_system_id": 1,
+                        "ship_type_id": 1,
+                    }
+                    for character_id in character_ids
+                ],
+                "esi",
+                fleet.hash,
+                observed=observed,
+            )
+
+        observe(self.fleet, together, earlier)
+        observe(self.fleet, [1001], recent)
+        observe(self.fleet, [1002], recent + timedelta(minutes=1))
+        observe(self.other_fleet, [1002, 1003], recent)
+        self.assertFalse(self.filter.process_filter(self.user))
+
+        observe(self.fleet, reversed(together), recent)
+        observe(self.fleet, together, earlier)
+        with patch("afat.models.smart_filter.timezone.now", return_value=now):
+            users = User.objects.filter(pk__in=[self.user.pk, self.other_user.pk])
+            results = self.filter.audit_filter(users)
+            self.assertEqual(results[self.user.pk], {"message": 2, "check": True})
+            self.assertEqual(
+                results[self.other_user.pk], {"message": 1, "check": False}
+            )
+            self.assertTrue(self.filter.process_filter(self.user))
+
+        # Ownership is evaluated when applying the filter.
+        CharacterOwnership.objects.filter(character=self.alt).update(
+            user=self.other_user
+        )
+        self.assertTrue(self.filter.process_filter(self.other_user))
+        self.assertFalse(self.filter.process_filter(self.user))
+
+    def test_uses_historical_snapshot_events_and_ignores_fat_credits(self):
+        now = django_timezone.now()
+        main_fat = Fat.objects.create(
+            fatlink=self.fleet, character=self.user.profile.main_character
+        )
+        alt_fat = Fat.objects.create(fatlink=self.fleet, character=self.alt)
+        for fat in (main_fat, alt_fat):
+            FatTrackingEvent.objects.create(
+                fat=fat,
+                observed=now,
+                event=FatTrackingEvent.Event.JOIN,
+                source=FatTrackingEvent.Source.CLICKABLE,
+            )
+        self.assertFalse(self.filter.process_filter(self.user))
+
+        for fat in (main_fat, alt_fat):
+            FatTrackingEvent.objects.create(
+                fat=fat,
+                observed=now,
+                event=FatTrackingEvent.Event.SHIP_CHANGE,
+                source=FatTrackingEvent.Source.SNAPSHOT,
+            )
+        self.assertTrue(self.filter.process_filter(self.user))
+        self.assertEqual(
+            self.filter.audit_filter([self.other_user])[self.other_user.pk],
+            {"message": 0, "check": False},
+        )
