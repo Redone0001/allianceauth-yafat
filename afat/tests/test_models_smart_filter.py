@@ -18,7 +18,7 @@ from allianceauth.eveonline.models import EveCharacter
 
 # Alliance Auth AFAT
 from afat.helper.tracking import record_fleet_roster
-from afat.models import Fat, FatLink, FatTrackingEvent, FleetCoattendanceFilter
+from afat.models import Fat, FatLink, FatTrackingEvent, FleetCoattendanceFilter, Setting
 from afat.models.smart_filter import BaseFilter, FatsInTimeFilter, _get_threshold_date
 from afat.tasks import process_fats
 from afat.tests import BaseTestCase
@@ -110,6 +110,27 @@ class TestFatsInTimeFilter(BaseTestCase):
     """
     Test cases for the FatsInTimeFilter class.
     """
+
+    def test_minimum_applies_to_process_and_audit_before_user_filtering(self):
+        user, _ = create_user_from_evecharacter(1001)
+        small = FatLink.objects.create(fleet="Solo", hash="solo", creator=user)
+        large = FatLink.objects.create(fleet="Pair", hash="pair", creator=user)
+        Fat.objects.create(fatlink=small, character=user.profile.main_character)
+        Fat.objects.create(fatlink=large, character=user.profile.main_character)
+        Fat.objects.create(
+            fatlink=large, character=EveCharacter.objects.get(character_id=1002)
+        )
+        rule = FatsInTimeFilter.objects.create(days=30, fats_needed=2)
+        self.assertTrue(rule.process_filter(user))
+        settings = Setting.get_solo()
+        settings.minimum_fleet_participants = 2
+        settings.save()
+        self.assertFalse(rule.process_filter(user))
+        self.assertEqual(
+            rule.audit_filter([user])[user.pk], {"message": 1, "check": False}
+        )
+        rule.fats_needed = 1
+        self.assertTrue(rule.process_filter(user))
 
     @patch("afat.models.smart_filter._get_threshold_date")
     @patch("afat.models.smart_filter.Fat.objects.filter")
@@ -338,6 +359,35 @@ class TestFleetCoattendanceFilter(BaseTestCase):
         FatTrackingEvent.objects.create(
             fat=fat, observed=observed, event=event, source=FatTrackingEvent.Source.ESI
         )
+
+    def test_minimum_applies_to_both_rosters_and_historical_tracking(self):
+        now = django_timezone.now()
+        settings = Setting.get_solo()
+        settings.minimum_fleet_participants = 3
+        settings.save()
+        for character in (self.main, self.alt):
+            Fat.objects.create(fatlink=self.fleet, character=character)
+            self._record_esi_event(
+                self.other_fleet, character, now, FatTrackingEvent.Event.JOIN
+            )
+        record_fleet_roster(self.fleet, [1001, 1002], now)
+        self.assertFalse(self.filter.process_filter(self.user))
+        self.assertEqual(
+            self.filter.audit_filter([self.user])[self.user.pk],
+            {"message": 0, "check": False},
+        )
+
+        for link in (self.fleet, self.other_fleet):
+            with self.subTest(fleet=link.fleet):
+                extra = Fat.objects.create(
+                    fatlink=link, character=self.other_user.profile.main_character
+                )
+                self.assertTrue(self.filter.process_filter(self.user))
+                self.assertEqual(
+                    self.filter.audit_filter([self.user])[self.user.pk],
+                    {"message": 2, "check": True},
+                )
+                extra.delete()
 
     def test_counts_staggered_joins_in_a_historical_esi_fleet(self):
         events = FatTrackingEvent.Event

@@ -10,6 +10,17 @@
     </a>
 </li>
 
+{% if perms.afat.alliance_dashboard %}
+    <li class="nav-item">
+        <a
+            class="nav-link {% navactive request 'afat:alliance_dashboard' %}"
+            href="{% url 'afat:alliance_dashboard' %}"
+        >
+            {% translate "Alliance dashboard" %}
+        </a>
+    </li>
+{% endif %}
+
 <li class="nav-item">
     <a
         class="nav-link {% navactive request 'afat:statistics_overview afat:statistics_corporation afat:statistics_character afat:stats_ally' %}"

@@ -12,12 +12,14 @@ from django.urls import reverse
 # Alliance Auth
 from allianceauth.eveonline.models import EveCharacter
 from allianceauth.framework.api.evecharacter import get_user_from_evecharacter
+from allianceauth.framework.api.user import get_main_character_from_user
 from allianceauth.services.hooks import get_extension_logger
 
 # Alliance Auth AFAT
 from afat.helper.association import get_all_characters_with_fats_from_user
+from afat.helper.participation import alliance_participation, fleet_size_filter
 from afat.helper.views import convert_fatlinks_to_dict, convert_fats_to_dict
-from afat.models import Fat, FatLink
+from afat.models import Fat, FatLink, Setting
 from afat.providers.applogger import AppLogger
 
 logger = AppLogger(my_logger=get_extension_logger(name=__name__))
@@ -49,6 +51,25 @@ def overview(request: WSGIRequest) -> HttpResponse:
 
 
 @login_required
+@permission_required(perm="afat.alliance_dashboard")
+def alliance_dashboard(request: WSGIRequest) -> HttpResponse:
+    """Show attendance only for the alliance of the viewer's main character."""
+    main = get_main_character_from_user(request.user)
+    context = {}
+    if main and main.alliance_id:
+        minimum = Setting.get_setting(Setting.Field.MINIMUM_FLEET_PARTICIPANTS)
+        members = alliance_participation(main.alliance_id, minimum)
+        context = {
+            "alliance": main.alliance_name,
+            "members": members,
+            "total_fats": sum(member.total_fats for member in members),
+            "minimum": minimum,
+        }
+
+    return render(request, "afat/view/dashboard/alliance.html", context)
+
+
+@login_required
 @permission_required(perm="afat.basic_access")
 def ajax_recent_get_fats_by_character(
     request: WSGIRequest, charid: int
@@ -71,7 +92,7 @@ def ajax_recent_get_fats_by_character(
     if user_by_character == request.user:
         fats = (
             Fat.objects.select_related_default()
-            .filter(character=character)
+            .filter(fleet_size_filter(), character=character)
             .order_by("fatlink__created")
             .reverse()[:10]
         )
@@ -98,13 +119,11 @@ def ajax_get_recent_fatlinks(request: WSGIRequest) -> JsonResponse:
     :rtype:
     """
 
-    fatlink_ids = list(
+    fatlinks = (
         FatLink.objects.select_related_default()
+        .filter(fleet_size_filter("pk"))
         .order_by("-created")[:10]
-        .values_list("pk", flat=True)
     )
-
-    fatlinks = FatLink.objects.filter(pk__in=fatlink_ids).order_by("-created")
 
     fatlink_rows = [
         convert_fatlinks_to_dict(

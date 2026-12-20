@@ -46,7 +46,12 @@ Section Order:
 ### Miscellaneous
 -->
 
-<!-- Your changes go here -->
+### Added
+
+- The alliance dashboard shows total FATs and the most characters credited on
+  one FAT link for each main. Access requires `afat.alliance_dashboard`.
+- **Minimum fleet participants** applies to dashboards, statistics and both
+  smart filters. It defaults to 1 and preserves all attendance records.
 
 ## [6.3.0+jaka1] - 2026-10-09
 

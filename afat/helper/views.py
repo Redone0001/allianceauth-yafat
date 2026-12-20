@@ -4,13 +4,11 @@ Views helper
 
 # Standard Library
 import random
-from collections import OrderedDict
 from enum import Enum
 
 # Django
 from django.core.handlers.wsgi import WSGIRequest
 from django.db import models
-from django.db.models import QuerySet
 from django.urls import reverse
 from django.utils import timezone
 from django.utils.functional import Promise
@@ -18,7 +16,7 @@ from django.utils.translation import gettext_lazy as _
 
 # Alliance Auth
 from allianceauth.authentication.models import Permission, User
-from allianceauth.eveonline.models import EveCharacter, EveCorporationInfo
+from allianceauth.eveonline.models import EveCharacter
 from allianceauth.framework.api.user import get_main_character_name_from_user
 from allianceauth.services.hooks import get_extension_logger
 
@@ -504,11 +502,13 @@ def get_fats_per_hour(fats) -> list:
     :rtype:
     """
 
-    data_time = {i: fats.filter(fatlink__created__hour=i).count() for i in range(24)}
+    data_time = dict(
+        fats.values_list("fatlink__created__hour").annotate(total=models.Count("pk"))
+    )
 
     return [
-        list(data_time.keys()),
-        list(data_time.values()),
+        list(range(24)),
+        [data_time.get(hour, 0) for hour in range(24)],
         [get_random_rgba_color()],
     ]
 
@@ -523,6 +523,11 @@ def get_fat_per_weekday(fats) -> list:
     :rtype:
     """
 
+    by_day = dict(
+        fats.values_list("fatlink__created__iso_week_day").annotate(
+            total=models.Count("pk")
+        )
+    )
     return [
         [
             _("Monday"),
@@ -533,38 +538,6 @@ def get_fat_per_weekday(fats) -> list:
             _("Saturday"),
             _("Sunday"),
         ],
-        [fats.filter(fatlink__created__iso_week_day=i).count() for i in range(1, 8)],
+        [by_day.get(day, 0) for day in range(1, 8)],
         [get_random_rgba_color()],
-    ]
-
-
-def get_average_fats_by_corporations(
-    fats: QuerySet[Fat], corporations: QuerySet[EveCorporationInfo]
-) -> list:
-    """
-    Get the average FATs per corporation
-
-    :param fats:
-    :type fats:
-    :param corporations:
-    :type corporations:
-    :return:
-    :rtype:
-    """
-
-    data_avgs = {
-        corp.corporation_name: round(
-            fats.filter(corporation_eve_id=corp.corporation_id).count()
-            / corp.member_count,
-            2,
-        )
-        for corp in corporations
-    }
-
-    data_avgs = OrderedDict(sorted(data_avgs.items(), key=lambda x: x[1], reverse=True))
-
-    return [
-        list(data_avgs.keys()),
-        list(data_avgs.values()),
-        get_random_rgba_color(),
     ]

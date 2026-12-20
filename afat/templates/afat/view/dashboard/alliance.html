@@ -1,0 +1,102 @@
+{% extends "afat/base.html" %}
+
+{% load evelinks %}
+{% load i18n %}
+{% load l10n %}
+
+{% block page_title %}
+    {% translate "Alliance dashboard" %}
+{% endblock %}
+
+{% block afat_header %}
+    {% translate "Alliance dashboard" as site_title %}
+    {% include "framework/header/page-header.html" with title=site_title subtitle=alliance %}
+{% endblock %}
+
+{% block afat_body %}
+    {% if members %}
+        <div class="card">
+            <div class="card-body">
+                <dl class="row mb-3">
+                    <div class="col-6 col-md-4">
+                        <dt class="text-body-secondary fw-normal">{% translate "Main characters" %}</dt>
+                        <dd class="fs-4 fw-semibold">{{ members|length }}</dd>
+                    </div>
+                    <div class="col-6 col-md-4">
+                        <dt class="text-body-secondary fw-normal">{% translate "All-time FATs" %}</dt>
+                        <dd class="fs-4 fw-semibold">{{ total_fats }}</dd>
+                    </div>
+                    <div class="col-md-4">
+                        <dt class="text-body-secondary fw-normal">{% translate "Fleet size" %}</dt>
+                        <dd class="fs-4 fw-semibold">
+                            {% if minimum > 1 %}
+                                {% blocktranslate %}At least {{ minimum }} characters{% endblocktranslate %}
+                            {% else %}
+                                {% translate "All fleets" %}
+                            {% endif %}
+                        </dd>
+                    </div>
+                </dl>
+
+                <p id="alliance-attendance-description">
+                    {% translate "Totals include all registered characters. Max per fleet counts the most characters credited to one main on a single FAT link." %}
+                </p>
+
+                <table id="alliance-attendance" class="table table-striped table-hover w-100" aria-describedby="alliance-attendance-description">
+                    <thead>
+                        <tr>
+                            <th scope="col">{% translate "Main character" %}</th>
+                            <th scope="col" class="d-none d-md-table-cell">{% translate "Corporation" %}</th>
+                            <th scope="col" class="text-end">{% translate "Total FATs" %}</th>
+                            <th scope="col" class="text-end">{% translate "Max per fleet" %}</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {% for member in members %}
+                            <tr>
+                                <td data-order="{{ member.main_character.character_name }}">
+                                    <img class="rounded me-2 d-none d-md-inline" src="{{ member.main_character.character_id|character_portrait_url:32 }}" loading="lazy" width="32" height="32" alt="">
+                                    {{ member.main_character.character_name }}
+                                    <div class="small text-body-secondary d-md-none">{{ member.main_character.corporation_name }}</div>
+                                </td>
+                                <td class="d-none d-md-table-cell">{{ member.main_character.corporation_name }}</td>
+                                <td class="text-end" data-order="{{ member.total_fats|unlocalize }}">{{ member.total_fats }}</td>
+                                <td class="text-end" data-order="{{ member.max_characters|unlocalize }}">{{ member.max_characters }}</td>
+                            </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+        </div>
+    {% else %}
+        <div class="aa-callout aa-callout-info">
+            {% translate "Your main character must belong to an alliance to view this dashboard." %}
+        </div>
+    {% endif %}
+{% endblock %}
+
+{% block extra_css %}
+    {% include "bundles/datatables-2-css-bs5.html" %}
+    {% include "bundles/datatables-2-columncontrol-css-bs5.html" %}
+    {% include "afat/bundles/afat-css.html" %}
+{% endblock %}
+
+{% block extra_javascript %}
+    {{ block.super }}
+    {% if members %}
+        {% include "bundles/datatables-2-js-bs5.html" %}
+        {% include "bundles/datatables-2-columncontrol-js-bs5.html" %}
+        <script>
+            $(document).ready(() => {
+                new DataTable('#alliance-attendance', {
+                    ...afatSettings.dataTables,
+                    columnControl: ['order'],
+                    columnDefs: [
+                        { targets: [2, 3], orderSequence: ['desc', 'asc'] }
+                    ],
+                    order: [[2, 'desc'], [0, 'asc']]
+                });
+            });
+        </script>
+    {% endif %}
+{% endblock %}

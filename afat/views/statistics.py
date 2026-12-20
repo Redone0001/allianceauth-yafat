@@ -26,10 +26,10 @@ from allianceauth.framework.api.evecharacter import get_main_character_from_evec
 from allianceauth.services.hooks import get_extension_logger
 
 # Alliance Auth AFAT
+from afat.helper.participation import fleet_size_filter
 from afat.helper.views import (
     characters_with_permission,
     current_month_and_year,
-    get_average_fats_by_corporations,
     get_fat_per_weekday,
     get_fats_per_hour,
     get_random_rgba_color,
@@ -145,7 +145,9 @@ def _calculate_year_stats(request, year) -> dict:
 
     # Get all FATs for the year and group by character and month
     fats_in_year = (
-        Fat.objects.filter(fatlink__created__year=year, character__in=characters)
+        Fat.objects.filter(
+            fleet_size_filter(), fatlink__created__year=year, character__in=characters
+        )
         .values("character__character_id", "fatlink__created__month")
         .annotate(fat_count=Count("pk"))
         .order_by("fatlink__created__month", "character__character_name")
@@ -250,6 +252,7 @@ def character(  # pylint: disable=too-many-locals
         return redirect(to="afat:dashboard")
 
     fats = Fat.objects.filter(
+        fleet_size_filter(),
         character__character_id=charid,
         fatlink__created__month=month,
         fatlink__created__year=year,
@@ -347,7 +350,7 @@ def ajax_get_monthly_fats_for_main_character(
 
     fats_per_character = (
         Fat.objects.filter(
-            # corporation_eve_id=corporation_id,
+            fleet_size_filter(),
             character__character_ownership__user=main_character.character_ownership.user,
             fatlink__created__month=month,
             fatlink__created__year=year,
@@ -461,6 +464,7 @@ def corporation(  # pylint: disable=too-many-statements too-many-branches too-ma
     if not month:
         fats_per_year = (
             Fat.objects.filter(
+                fleet_size_filter(),
                 corporation_eve_id=corpid,
                 fatlink__created__year=year,
             )
@@ -508,10 +512,11 @@ def corporation(  # pylint: disable=too-many-statements too-many-branches too-ma
         )
 
     fats = Fat.objects.filter(
+        fleet_size_filter(),
         fatlink__created__month=month,
         fatlink__created__year=year,
         corporation_eve_id=corpid,
-    ).select_related("character")
+    ).select_related("character", "ship")
 
     # Data for Stacked Bar Graph
     # (label, color, [list of data for stack])
@@ -523,7 +528,8 @@ def corporation(  # pylint: disable=too-many-statements too-many-branches too-ma
     )
 
     for fat in fats:
-        data[fat.ship.name][fat.character.character_name] += 1
+        ship_name = fat.ship.name if fat.ship else fat.shiptype or gettext("Unknown")
+        data[ship_name][fat.character.character_name] += 1
         character_ids.add(fat.character.character_id)
 
     data_stacked = [
@@ -549,7 +555,7 @@ def corporation(  # pylint: disable=too-many-statements too-many-branches too-ma
 
     characters = EveCharacter.objects.filter(
         character_id__in=character_ids
-    ).select_related("character_ownership__user")
+    ).select_related("character_ownership__user__profile__main_character")
     character_fat_counts = fats.values("character_id").annotate(fat_count=Count("pk"))
     character_fat_map = {
         item["character_id"]: item["fat_count"] for item in list(character_fat_counts)
@@ -646,6 +652,7 @@ def alliance(  # pylint: disable=too-many-statements too-many-branches too-many-
 
         ally_fats_by_month = (
             Fat.objects.filter(
+                fleet_size_filter(),
                 alliance_eve_id=allianceid,
                 fatlink__created__year=year,
             )
@@ -676,10 +683,11 @@ def alliance(  # pylint: disable=too-many-statements too-many-branches too-many-
         )
 
     fats = Fat.objects.filter(
+        fleet_size_filter(),
         alliance_eve_id=allianceid,
         fatlink__created__month=month,
         fatlink__created__year=year,
-    )
+    ).select_related("character", "ship")
 
     # Data for ship type pie chart
     data_ship_type = fats.values("shiptype").annotate(count=Count("shiptype"))
@@ -694,9 +702,11 @@ def alliance(  # pylint: disable=too-many-statements too-many-branches too-many-
     # Fats by corp and ship type
     data = {}
     corps_in_fats = set()
+    corporation_counts = Counter()
 
     for fat in fats:
-        shiptype = fat.ship.name
+        corporation_counts[fat.corporation_eve_id] += 1
+        shiptype = fat.ship.name if fat.ship else fat.shiptype or gettext("Unknown")
         corp_name = fat.character.corporation_name
 
         if shiptype not in data:
@@ -722,26 +732,26 @@ def alliance(  # pylint: disable=too-many-statements too-many-branches too-many-
 
     corporations_in_alliance = EveCorporationInfo.objects.filter(alliance=ally)
 
-    # Avg fats by corp
-    data_avgs = get_average_fats_by_corporations(
-        fats=fats, corporations=corporations_in_alliance
-    )
-
     # Fats by Time
     data_time = get_fats_per_hour(fats=fats)
 
     # Fats by weekday
     data_weekday = get_fat_per_weekday(fats=fats)
 
-    # Corp list
+    # Use the same filtered counts for the corporation list and average chart.
     corps = {}
 
     for corp in corporations_in_alliance:
-        c_fats = fats.filter(corporation_eve_id=corp.corporation_id).count()
-        avg = c_fats / corp.member_count
+        c_fats = corporation_counts[corp.corporation_id]
+        avg = c_fats / corp.member_count if corp.member_count else 0
         corps[corp] = (corp.corporation_id, c_fats, round(avg, 2))
 
     corps = OrderedDict(sorted(corps.items(), key=lambda x: x[1][2], reverse=True))
+    data_avgs = [
+        [corp.corporation_name for corp in corps],
+        [avg for _, _, avg in corps.values()],
+        get_random_rgba_color(),
+    ]
 
     context = {
         "alliance": alliance_name,

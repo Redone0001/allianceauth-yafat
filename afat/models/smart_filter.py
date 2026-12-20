@@ -22,12 +22,14 @@ from allianceauth.authentication.models import CharacterOwnership, User
 from allianceauth.services.hooks import get_extension_logger
 
 # Alliance Auth AFAT
+from afat.helper.participation import fleet_size_filter
 from afat.models.afat import (
     Fat,
     FatTrackingEvent,
     FleetRoster,
     FleetRosterMember,
     FleetType,
+    Setting,
 )
 from afat.providers.applogger import AppLogger
 
@@ -158,6 +160,7 @@ class FatsInTimeFilter(BaseFilter):
             fleet_types = self.fleet_types.all().values_list("name", flat=True)
 
             fats = Fat.objects.filter(
+                fleet_size_filter(),
                 character__character_id__in=character_ids,
                 fatlink__created__gte=start_time,
             )
@@ -189,6 +192,7 @@ class FatsInTimeFilter(BaseFilter):
         fleet_types = self.fleet_types.all().values_list("name", flat=True)
 
         fats = Fat.objects.filter(
+            fleet_size_filter(),
             character__in=character_list.values("character"),
             fatlink__created__gte=start_time,
         ).select_related("character__character_ownership__user", "character")
@@ -238,6 +242,7 @@ class FleetCoattendanceFilter(BaseFilter):
         """Find the largest roster count for each user in the lookback window."""
         now = timezone.now()
         start = now - datetime.timedelta(days=self.days)
+        minimum = Setting.get_setting(Setting.Field.MINIMUM_FLEET_PARTICIPANTS)
         ownerships = CharacterOwnership.objects.filter(user__in=users)
         roster_owner = ownerships.filter(
             character__character_id=models.OuterRef("eve_character_id")
@@ -245,6 +250,7 @@ class FleetCoattendanceFilter(BaseFilter):
 
         roster_counts = (
             FleetRosterMember.objects.filter(
+                fleet_size_filter("roster__fatlink_id", minimum=minimum),
                 roster__observed__range=(start, now),
                 eve_character_id__in=ownerships.values("character__character_id"),
             )
@@ -254,13 +260,13 @@ class FleetCoattendanceFilter(BaseFilter):
             .values_list("owner_id", "count")
         )
 
-        peak_counts = self._historical_peak_counts(users, start, now)
+        peak_counts = self._historical_peak_counts(users, start, now, minimum)
         for user_id, count in roster_counts.iterator():
             peak_counts[user_id] = max(peak_counts.get(user_id, 0), count)
         return peak_counts
 
     @staticmethod
-    def _historical_peak_counts(users, start, end) -> dict[int, int]:
+    def _historical_peak_counts(users, start, end, minimum) -> dict[int, int]:
         """Replay presence changes for fleets recorded before roster tracking."""
         owner = "fat__character__character_ownership__user_id"
         tracked_events = FatTrackingEvent.objects.filter(
@@ -276,7 +282,11 @@ class FleetCoattendanceFilter(BaseFilter):
         # A fleet must have been observed in the window. Closing a legacy fleet
         # did not always write leave events for the pilots still in it.
         recent_fleets = (
-            tracked_events.filter(~models.Exists(recorded_roster), observed__gte=start)
+            tracked_events.filter(
+                ~models.Exists(recorded_roster),
+                fleet_size_filter("fat__fatlink_id", minimum=minimum),
+                observed__gte=start,
+            )
             .order_by()
             .values("fat__fatlink_id")
         )

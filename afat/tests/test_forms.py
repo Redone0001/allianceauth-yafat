@@ -592,6 +592,7 @@ class TestSettingAdminForm(BaseTestCase):
                     "default_fatlink_reopen_duration": "60",
                     "default_fatlink_reopen_grace_time": "15",
                     "default_log_duration": "10",
+                    "minimum_fleet_participants": "1",
                     "use_doctrines_from_fittings_module": "on",
                 }
             )
@@ -615,6 +616,7 @@ class TestSettingAdminForm(BaseTestCase):
                 "default_fatlink_reopen_duration": "30",
                 "default_fatlink_reopen_grace_time": "20",
                 "default_log_duration": "7",
+                "minimum_fleet_participants": "5",
                 "use_doctrines_from_fittings_module": "on",
             }
         )
@@ -622,6 +624,7 @@ class TestSettingAdminForm(BaseTestCase):
         self.assertTrue(form.is_valid())
         self.assertIsInstance(form.cleaned_data["default_fatlink_expiry_time"], int)
         self.assertEqual(form.cleaned_data["default_fatlink_expiry_time"], 45)
+        self.assertEqual(form.cleaned_data["minimum_fleet_participants"], 5)
         self.assertIsInstance(
             form.cleaned_data["use_doctrines_from_fittings_module"], bool
         )
@@ -640,11 +643,13 @@ class TestSettingAdminForm(BaseTestCase):
                 "default_fatlink_reopen_duration": "30",
                 "default_fatlink_reopen_grace_time": "20",
                 "default_log_duration": "7",
+                "minimum_fleet_participants": "0",
                 "use_doctrines_from_fittings_module": "on",
             }
         )
         self.assertFalse(form.is_valid())
         self.assertIn("default_fatlink_expiry_time", form.errors)
+        self.assertIn("minimum_fleet_participants", form.errors)
 
     def test_clean_handles_no_changes_and_returns_cleaned_data_structure(self):
         """
@@ -660,6 +665,7 @@ class TestSettingAdminForm(BaseTestCase):
                 "default_fatlink_reopen_duration": "60",
                 "default_fatlink_reopen_grace_time": "60",
                 "default_log_duration": "60",
+                "minimum_fleet_participants": "1",
                 "use_doctrines_from_fittings_module": "",
             }
         )
@@ -671,6 +677,7 @@ class TestSettingAdminForm(BaseTestCase):
             "default_fatlink_reopen_duration",
             "default_fatlink_reopen_grace_time",
             "default_log_duration",
+            "minimum_fleet_participants",
             "use_doctrines_from_fittings_module",
         }
         self.assertTrue(keys.issubset(set(form.cleaned_data.keys())))

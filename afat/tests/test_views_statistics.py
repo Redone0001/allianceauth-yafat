@@ -12,7 +12,7 @@ from django.urls import reverse
 from allianceauth.eveonline.models import EveCharacter
 
 # Alliance Auth AFAT
-from afat.models import Fat, FatLink
+from afat.models import Fat, FatLink, Setting
 from afat.tests import BaseTestCase
 from afat.tests.fixtures.utils import (
     RequestStub,
@@ -200,6 +200,49 @@ class TestStatistics(BaseTestCase):
             fatlink=afat_link_september,
             shiptype="Omen",
             ship=omen,
+        )
+
+    def test_minimum_filters_statistics_before_breakdowns(self):
+        # Six attended the first April fleet, four the second and three in September.
+        settings = Setting.get_solo()
+        settings.minimum_fleet_participants = 5
+        settings.save()
+        for corp_id in (2001, 2002):
+            Fat.objects.filter(character__corporation_id=corp_id).update(
+                corporation_eve_id=corp_id, alliance_eve_id=3001
+            )
+        self.client.force_login(self.user_with_manage_afat)
+
+        def stats(view, *args):
+            return self.client.get(reverse(f"afat:statistics_{view}", args=args))
+
+        overview = stats("overview", 2020)
+        self.assertEqual(overview.context["charstats"]["total"], {4: 1})
+        character = stats("character", 1002, 2020, 4)
+        self.assertContains(character, "April Fleet 1")
+        self.assertNotContains(character, "April Fleet 2")
+        details = stats("ajax_get_monthly_fats_for_main_character", 2001, 1002, 2020, 4)
+        self.assertEqual(
+            {row["character_id"]: row["fat_count"] for row in details.json()},
+            {1002: 1, 1101: 1},
+        )
+
+        corp = stats("corporation", 2001, 2020)
+        self.assertEqual(corp.context["fats_per_year"], 4)
+        corp_month = stats("corporation", 2001, 2020, 4)
+        self.assertEqual(corp_month.context["main_chars"][1002]["fats"], 1)
+        self.assertEqual(corp_month.context["data_time"][1], [4] + [0] * 23)
+
+        alliance = stats("alliance", 3001, 2020)
+        self.assertEqual(alliance.context["months"], [(4, 5)])
+        alliance_month = stats("alliance", 3001, 2020, 4)
+        self.assertEqual(
+            alliance_month.context["data_weekday"][1], [0, 0, 5, 0, 0, 0, 0]
+        )
+        self.assertEqual(alliance_month.context["data_avgs"][1], [0.04, 0.01])
+        self.assertEqual(
+            {cid: count for cid, count, _ in alliance_month.context["corps"].values()},
+            {2001: 4, 2002: 1},
         )
 
     def test_should_only_show_my_chars_and_only_those_with_fat_links(self):

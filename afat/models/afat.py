@@ -11,6 +11,7 @@ from solo.models import SingletonModel
 
 # Django
 from django.core.exceptions import ObjectDoesNotExist
+from django.core.validators import MinValueValidator
 from django.db import models, transaction
 from django.utils import timezone
 from django.utils.crypto import get_random_string
@@ -65,6 +66,7 @@ class General(models.Model):
             ("manage_afat", _("Can manage the AFAT module")),
             # Can add a new FAT link
             ("add_fatlink", _("Can create FAT links")),
+            ("alliance_dashboard", _("Can view the alliance dashboard")),
             # Can see own corp stats
             ("stats_corporation_own", _("Can see own corporation statistics")),
             # Can see the stats of all corps
@@ -682,6 +684,9 @@ class Setting(SingletonModel):
             "Default FAT link reopen grace time"
         )
         DEFAULT_LOG_DURATION = "default_log_duration", _("Default log duration")
+        MINIMUM_FLEET_PARTICIPANTS = "minimum_fleet_participants", _(
+            "Minimum fleet participants"
+        )
         USE_DOCTRINES_FROM_FITTINGS_MODULE = "use_doctrines_from_fittings_module", _(
             "Use doctrines from fittings module"
         )
@@ -717,6 +722,17 @@ class Setting(SingletonModel):
         default=60,
         help_text=_("Default time in days a log entry is kept. (Default: 60 days)"),
         verbose_name=Field.DEFAULT_LOG_DURATION.label,  # pylint: disable=no-member
+    )
+
+    minimum_fleet_participants = models.PositiveIntegerField(
+        default=1,
+        validators=[MinValueValidator(1)],
+        verbose_name=Field.MINIMUM_FLEET_PARTICIPANTS.label,
+        help_text=_(
+            "Only count fleets with at least this many characters in dashboards, "
+            "statistics and smart filters. Set to 1 to count all fleets. "
+            "All attendance records are kept."
+        ),
     )
 
     use_doctrines_from_fittings_module = models.BooleanField(

@@ -68,6 +68,8 @@ ______________________________________________________________________
 - Fleet type classification (can be added in the admin backend)
 - Ship type overview per FAT link
 - Graphical statistics views
+- An alliance dashboard with total FATs and the most characters credited on one
+  FAT link for each main
 - Re-open FAT link if the FAT link has expired and is within the defined grace time
   (only for clickable FAT links)
 - Manually add pilots to clickable FAT links, in case they missed clicking the link
@@ -92,6 +94,17 @@ information, see below.
 ### Dashboard<a name="dashboard"></a>
 
 ![Dashboard](https://raw.githubusercontent.com/ppfeufer/allianceauth-afat/master/docs/images/afat-dashboard.png "Dashboard")
+
+Grant `afat.alliance_dashboard` to an Auth group with `afat.basic_access` to
+show **Alliance dashboard** in the menu. It lists every registered main in the
+viewer's current alliance, including mains with no qualifying FATs. Search by
+main or corporation, or sort by either attendance column.
+
+**Total FATs** counts all credits earned by the characters currently registered
+to the main. **Max per fleet** is the largest number of those characters credited
+on one FAT link, even if they joined at different times. For example, three
+characters on one link and two on another give five total FATs and a maximum
+of three.
 
 ### Fat Link List<a name="fat-link-list"></a>
 
@@ -374,6 +387,15 @@ To customize the module, the following settings can be managed in your admin bac
 | Default FAT link reopen grace time | Time in minutes a FAT link can be re-opened after it has expired                                                                                                                                                      | 60            |
 | Default FAT link reopen duration   | Time in minutes a FAT link is re-opened                                                                                                                                                                               | 60            |
 | Default log duration               | Time in days before log entries are being removed from the DB                                                                                                                                                         | 60            |
+| Minimum fleet participants         | Minimum number of distinct characters credited on a FAT link for dashboards, statistics and both Secure Groups smart filters.                                                                                          | 1             |
+
+Set **Minimum fleet participants** in **AFAT Settings** in Django admin.
+The default of **1** disables filtering. With **5**, a fleet with exactly five
+characters counts. AFAT checks the entire link before filtering by member,
+corporation, alliance, ship or fleet type. The **Characters seen together**
+filter still requires simultaneous attendance within a qualifying fleet.
+Changes apply to existing records. Smaller fleets remain available in the
+FAT links list and the Inspector, and lowering the minimum includes them again.
 
 ## Permissions<a name="permissions"></a>
 
@@ -382,6 +404,7 @@ To customize the module, the following settings can be managed in your admin bac
 | basic_access            | Can access the AFAT module               | Your line member probably want this permission, so they can see the module and click the FAT links they are given. They also can see their own statistics with this permission. |
 | manage_afat             | Can manage the AFAT module               | Your Military lead probably should get this permission                                                                                                                          |
 | add_fatlink             | Can create FAT Links                     | Your regular FC or who ever should be able to add FAT links should have this permission                                                                                         |
+| alliance_dashboard      | Can view the alliance dashboard          | Grants access to per-main attendance for the alliance of the viewer's main character.                                                                                           |
 | stats_corporation_own   | Can see own corporation statistics       |                                                                                                                                                                                 |
 | stats_corporation_other | Can see statistics of other corporations |                                                                                                                                                                                 |
 | log_view                | Can view the modules logs                |                                                                                                                                                                                 |
