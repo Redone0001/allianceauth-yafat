@@ -170,7 +170,7 @@ class TestUpdateEsiFatlinks(BaseTestCase):
         member = {"character_id": character.character_id}
         mock_esi.client.Fleets.GetFleetsFleetIdMembers.return_value.result.side_effect = [
             None,
-            [MagicMock(dict=lambda: member)],
+            [MagicMock(model_dump=lambda **kwargs: member)],
         ]
 
         update_esi_fatlinks()
@@ -179,6 +179,9 @@ class TestUpdateEsiFatlinks(BaseTestCase):
         self.assertTrue(unavailable.is_registered_on_esi)
         self.assertEqual(unavailable.esi_error_count, 0)
         self.assertEqual(mock_get_token.call_count, 2)
+        mock_get_token.assert_called_with(
+            character_id=character.character_id, scopes=["esi-fleets.read_fleet.v1"]
+        )
         mock_process_fats.assert_called_once_with(
             data_list=[member],
             data_source="esi",
@@ -226,7 +229,7 @@ class TestProcessEsiFatlink(BaseTestCase):
 
         mock_client = MagicMock()
         mock_client.Fleets.GetFleetsFleetIdMembers.return_value.result.return_value = [
-            MagicMock(dict=lambda: {"character_id": 1})
+            MagicMock(model_dump=lambda **kwargs: {"character_id": 1})
         ]
         mock_client_prop.return_value = mock_client
 
@@ -444,7 +447,7 @@ class TestAutoDetectEsiFatlink(BaseTestCase):
             MagicMock(fleet_id=987654321),
             [
                 MagicMock(
-                    dict=lambda: {
+                    model_dump=lambda **kwargs: {
                         "character_id": self.character_1001.character_id,
                         "solar_system_id": 30000142,
                         "ship_type_id": 587,
@@ -461,13 +464,16 @@ class TestAutoDetectEsiFatlink(BaseTestCase):
         self.assertTrue(fatlink.is_esilink)
         self.assertTrue(fatlink.is_registered_on_esi)
         self.assertEqual(fatlink.esi_fleet_id, 987654321)
+        self.assertEqual(fatlink.character_id, self.character_1001.pk)
         previous.refresh_from_db()
         self.assertFalse(previous.is_registered_on_esi)
         mock_get_token.assert_called_once_with(
             character_id=self.character_1001.character_id,
             scopes=["esi-fleets.read_fleet.v1"],
         )
-        mock_esi.client.Fleets.GetCharactersCharacterIdFleet.assert_called_once()
+        mock_esi.client.Fleets.GetCharactersCharacterIdFleet.assert_called_once_with(
+            character_id=self.character_1001.character_id, token=mock_token
+        )
         mock_esi.client.Fleets.GetFleetsFleetIdMembers.assert_called_once()
         mock_get_hash.assert_called_once()
         mock_process_fats.assert_called_once()

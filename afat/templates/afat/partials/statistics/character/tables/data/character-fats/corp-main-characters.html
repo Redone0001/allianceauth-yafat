@@ -16,10 +16,10 @@
                     <button
                         class="btn btn-primary btn-sm btn-afat-corp-stats-view-character"
                         data-character-name="{{ main.name }}"
-                        data-character-id="{{ main.id }}"
+                        data-character-id="{{ main.character_id }}"
                         data-year="{{ year }}"
                         data-month="{{ month }}"
-                        data-url="{% url 'afat:statistics_ajax_get_monthly_fats_for_main_character' corp.corporation_id main.id year month %}"
+                        data-url="{% url 'afat:statistics_ajax_get_monthly_fats_for_main_character' corp.corporation_id main.character_id year month %}"
                     >
                         <i class="fa-solid fa-eye"></i>
                     </button>

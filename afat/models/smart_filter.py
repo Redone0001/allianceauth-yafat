@@ -152,16 +152,12 @@ class FatsInTimeFilter(BaseFilter):
 
         try:
             start_time = _get_threshold_date(timedelta_in_days=self.days)
-            character_list = user.character_ownerships.all().select_related("character")
-            character_ids = character_list.values_list(
-                "character__character_id", flat=True
-            )
             ship_classes = self.ship_classes.all().values_list("name", flat=True)
             fleet_types = self.fleet_types.all().values_list("name", flat=True)
 
             fats = Fat.objects.filter(
                 fleet_size_filter(),
-                character__character_id__in=character_ids,
+                character_id__in=user.character_ownerships.values("character_id"),
                 fatlink__created__gte=start_time,
             )
 
@@ -193,7 +189,7 @@ class FatsInTimeFilter(BaseFilter):
 
         fats = Fat.objects.filter(
             fleet_size_filter(),
-            character__in=character_list.values("character"),
+            character_id__in=character_list.values("character_id"),
             fatlink__created__gte=start_time,
         ).select_related("character__character_ownership__user", "character")
 
@@ -244,6 +240,7 @@ class FleetCoattendanceFilter(BaseFilter):
         start = now - datetime.timedelta(days=self.days)
         minimum = Setting.get_setting(Setting.Field.MINIMUM_FLEET_PARTICIPANTS)
         ownerships = CharacterOwnership.objects.filter(user__in=users)
+        # Roster snapshots store EVE IDs, independent of AA's character PK.
         roster_owner = ownerships.filter(
             character__character_id=models.OuterRef("eve_character_id")
         ).values("user_id")

@@ -155,4 +155,4 @@ class ESIHandler:
         if members is None:
             return None
 
-        return [member.dict() for member in members]
+        return [member.model_dump(mode="json") for member in members]

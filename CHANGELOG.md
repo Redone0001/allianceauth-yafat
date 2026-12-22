@@ -46,12 +46,28 @@ Section Order:
 ### Miscellaneous
 -->
 
+## [6.4.0a1+jaka1] - 2026-12-22
+
 ### Added
 
+- Integration support for Alliance Auth 6.0.0a2 and Django 6.1 alongside AA 5.
 - The alliance dashboard shows total FATs and the most characters credited on
   one FAT link for each main. Access requires `afat.alliance_dashboard`.
 - **Minimum fleet participants** applies to dashboards, statistics and both
   smart filters. It defaults to 1 and preserves all attendance records.
+
+### Fixed
+
+- Render scripts and styles with subresource integrity under both versions of
+  django-sri used by Alliance Auth.
+- Pass the EVE corporation ID to the AA manager when creating a missing corporation.
+
+### Changed
+
+- Count attendance by character foreign key and retain EVE IDs in roster
+  snapshots, ESI requests and statistics links. AA handles the key migration.
+- Serialize ESI fleet members with Pydantic's JSON mode for Celery.
+- Require django-eveonline-sde 2.0 or newer for Django 6.1 compatibility.
 
 ## [6.3.0+jaka1] - 2026-10-09
 

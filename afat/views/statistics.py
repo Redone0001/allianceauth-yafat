@@ -521,7 +521,7 @@ def corporation(  # pylint: disable=too-many-statements too-many-branches too-ma
     # Data for Stacked Bar Graph
     # (label, color, [list of data for stack])
     data = defaultdict(lambda: defaultdict(int))
-    character_ids = set()
+    character_fat_counts = Counter()
 
     character_names_list = sorted(
         {fat.character.character_name for fat in fats}, key=str.lower
@@ -530,7 +530,7 @@ def corporation(  # pylint: disable=too-many-statements too-many-branches too-ma
     for fat in fats:
         ship_name = fat.ship.name if fat.ship else fat.shiptype or gettext("Unknown")
         data[ship_name][fat.character.character_name] += 1
-        character_ids.add(fat.character.character_id)
+        character_fat_counts[fat.character_id] += 1
 
     data_stacked = [
         character_names_list,
@@ -554,22 +554,18 @@ def corporation(  # pylint: disable=too-many-statements too-many-branches too-ma
     main_chars = {}
 
     characters = EveCharacter.objects.filter(
-        character_id__in=character_ids
+        pk__in=character_fat_counts.keys()
     ).select_related("character_ownership__user__profile__main_character")
-    character_fat_counts = fats.values("character_id").annotate(fat_count=Count("pk"))
-    character_fat_map = {
-        item["character_id"]: item["fat_count"] for item in list(character_fat_counts)
-    }
 
     for char in characters:
-        fat_c = character_fat_map.get(char.pk, 0)
+        fat_c = character_fat_counts[char.pk]
         chars[char.character_name] = (fat_c, char.character_id)
         main_character = get_main_character_from_evecharacter(character=char)
 
         if main_character and main_character.character_id not in main_chars:
             main_chars[main_character.character_id] = {
                 "name": main_character.character_name,
-                "id": main_character.character_id,
+                "character_id": main_character.character_id,
                 "corporation_id": main_character.corporation_id,
                 "corporation_name": main_character.corporation_name,
                 "fats": fat_c,

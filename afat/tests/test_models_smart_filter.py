@@ -111,6 +111,23 @@ class TestFatsInTimeFilter(BaseTestCase):
     Test cases for the FatsInTimeFilter class.
     """
 
+    def test_credits_follow_current_ownership_of_an_alt(self):
+        user, _ = create_user_from_evecharacter(1001)
+        other_user, _ = create_user_from_evecharacter(1003)
+        alt = EveCharacter.objects.get(character_id=1002)
+        ownership = add_character_to_user(user, alt)
+        link = FatLink.objects.create(fleet="Fleet", hash="owned", creator=user)
+        Fat.objects.create(fatlink=link, character=alt)
+        rule = FatsInTimeFilter.objects.create(days=30, fats_needed=1)
+
+        self.assertTrue(rule.process_filter(user))
+        CharacterOwnership.objects.filter(pk=ownership.pk).update(user=other_user)
+        self.assertFalse(rule.process_filter(user))
+        self.assertTrue(rule.process_filter(other_user))
+        audit = rule.audit_filter([user, other_user])
+        self.assertEqual(audit[user.pk], {"message": 0, "check": False})
+        self.assertEqual(audit[other_user.pk], {"message": 1, "check": True})
+
     def test_minimum_applies_to_process_and_audit_before_user_filtering(self):
         user, _ = create_user_from_evecharacter(1001)
         small = FatLink.objects.create(fleet="Solo", hash="solo", creator=user)

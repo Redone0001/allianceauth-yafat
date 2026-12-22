@@ -28,7 +28,7 @@ from allianceauth.eveonline.models import EveCharacter
 from esi.exceptions import HTTPClientError
 
 # Alliance Auth AFAT
-from afat.models import Duration, Fat, FatLink, Log
+from afat.models import Duration, EsiFleetAutoTracking, Fat, FatLink, Log
 from afat.tests import BaseTestCase
 from afat.tests.fixtures.utils import create_fake_user, create_user_from_evecharacter
 from afat.views import fatlinks as fatlinks_module
@@ -1265,6 +1265,23 @@ class TestCreateEsiFatlink(FatlinksViewTestCase):
             esi_fleet_id=111,
         )
 
+    def test_auto_tracking_uses_eve_id_in_url_and_checks_owner(self):
+        unwrap(fatlinks_module.enable_auto_esi_fleet_tracking)(self.request, self.token)
+        tracking = EsiFleetAutoTracking.objects.get(user=self.request.user)
+        self.assertEqual(tracking.character_id, self.character_1004.pk)
+        url = reverse("afat:fatlinks_disable_auto_esi_fleet_tracking", args=[1004])
+
+        self.client.force_login(self.user_with_manage_afat)
+        self.client.get(url)
+        tracking.refresh_from_db()
+        self.assertTrue(tracking.is_enabled)
+
+        self.client.force_login(self.request.user)
+        self.assertContains(self.client.get(reverse("afat:fatlinks_add_fatlink")), url)
+        self.client.get(url)
+        tracking.refresh_from_db()
+        self.assertFalse(tracking.is_enabled)
+
     @patch(f"{MODULE_PATH}.process_fats.delay")
     @patch(f"{MODULE_PATH}.esi")
     def test_denied_roster_leaves_previous_link_active(
@@ -1312,7 +1329,7 @@ class TestCreateEsiFatlink(FatlinksViewTestCase):
         )
         member = {"character_id": self.token.character_id}
         operations.GetFleetsFleetIdMembers.return_value.result.return_value = [
-            MagicMock(dict=lambda: member)
+            MagicMock(model_dump=lambda **kwargs: member)
         ]
 
         with self.captureOnCommitCallbacks(execute=True):
@@ -1325,7 +1342,9 @@ class TestCreateEsiFatlink(FatlinksViewTestCase):
         )
         self.previous.refresh_from_db()
         self.assertFalse(self.previous.is_registered_on_esi)
-        self.assertTrue(FatLink.objects.get(hash="replacement").is_registered_on_esi)
+        replacement = FatLink.objects.get(hash="replacement")
+        self.assertTrue(replacement.is_registered_on_esi)
+        self.assertEqual(replacement.character_id, self.character_1004.pk)
         mock_process_fats.assert_called_once_with(
             data_list=[member],
             data_source="esi",

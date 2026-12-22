@@ -12,7 +12,7 @@
 [![Translation status](https://weblate.ppfeufer.de/widget/alliance-auth-apps/allianceauth-afat/svg-badge.svg)](https://weblate.ppfeufer.de/engage/alliance-auth-apps/)
 [![Contributor Covenant](https://img.shields.io/badge/Contributor%20Covenant-2.1-4baaaa.svg)](https://github.com/ppfeufer/allianceauth-afat/blob/master/CODE_OF_CONDUCT.md)
 [![Discord](https://img.shields.io/discord/399006117012832262?label=discord)](https://discord.gg/fjnHAmk)
-[![Alliance Auth Compatibility](https://img.shields.io/badge/Alliance_Auth-v5-brightgreen)](https://gitlab.com/allianceauth/allianceauth)
+[![Alliance Auth Compatibility](https://img.shields.io/badge/Alliance_Auth-v5%20%2F%20v6%20alpha-blue)](https://gitlab.com/allianceauth/allianceauth)
 
 [![ko-fi](https://ko-fi.com/img/githubbutton_sm.svg)](https://ko-fi.com/N4N8CL1BY)
 
@@ -145,9 +145,17 @@ for that history to count. Attendance credits alone do not establish overlap.
 
 > [!IMPORTANT]
 >
-> This app is utilising features that are only available in Alliance Auth >= 5.5.
-> Please make sure to update your Alliance Auth instance before installing this app,
-> otherwise, an update to Alliance Auth will be pulled in unsupervised.
+> This branch contains AFAT `6.4.0a1+jaka1` for integration testing. It requires
+> Alliance Auth 5.5 or later in the 5.x or 6.x series and `django-eveonline-sde>=2.0`.
+> For the AA6 test, pin `allianceauth==6.0.0a2` and use Python 3.12–3.14.
+> SDE 0.2 and 1.0 pin a version of django-modeltranslation that fails on
+> Django 6.1 when saving translated models.
+>
+> Back up the database and keep AFAT installed during the AA6 migration. AA
+> migrates the character references in FATs, fleet links and automatic tracking.
+> The optional Fittings 2.3.3 and Secure Groups 0.10.2 releases depend on
+> migrations removed in AA6. Sites using them need compatible versions before
+> upgrading.
 
 > [!NOTE]
 >
@@ -159,10 +167,11 @@ for that history to count. Attendance credits alone do not establish overlap.
 #### Step 1: Install the App<a name="step-1-install-the-app"></a>
 
 Make sure you're in the virtual environment (venv) of your Alliance Auth installation.
-Install this fork's current version (`6.3.0+jaka1`) from GitHub:
+Install the integration branch from GitHub. Replace `codex/aa-v6-integration`
+with the full commit hash to pin a specific build.
 
 ```shell
-python -m pip install --upgrade "allianceauth-afat @ git+https://github.com/Redone0001/allianceauth-yafat.git@master"
+python -m pip install --upgrade "allianceauth-afat @ git+https://github.com/Redone0001/allianceauth-yafat.git@codex/aa-v6-integration"
 ```
 
 #### Step 2: Update Your AA Settings<a name="step-2-update-your-aa-settings"></a>
@@ -232,7 +241,7 @@ python manage.py esde_load_sde
 Add the app to your `conf/requirements.txt`:
 
 ```text
-allianceauth-afat @ git+https://github.com/Redone0001/allianceauth-yafat.git@master
+allianceauth-afat @ git+https://github.com/Redone0001/allianceauth-yafat.git@codex/aa-v6-integration
 ```
 
 #### Step 2: Update Your AA Settings<a name="step-2-update-your-aa-settings-1"></a>
@@ -312,7 +321,7 @@ To update your existing installation of AFAT, first enable your
 virtual environment (venv) of your Alliance Auth installation.
 
 ```shell
-python -m pip install --upgrade "allianceauth-afat @ git+https://github.com/Redone0001/allianceauth-yafat.git@master"
+python -m pip install --upgrade "allianceauth-afat @ git+https://github.com/Redone0001/allianceauth-yafat.git@codex/aa-v6-integration"
 
 python manage.py collectstatic
 python manage.py migrate
@@ -328,7 +337,7 @@ To update your existing installation of AFAT, all you need to do is to update th
 respective line in your `conf/requirements.txt` file to the latest version.
 
 ```text
-allianceauth-afat @ git+https://github.com/Redone0001/allianceauth-yafat.git@master
+allianceauth-afat @ git+https://github.com/Redone0001/allianceauth-yafat.git@codex/aa-v6-integration
 ```
 
 Now rebuild your containers:

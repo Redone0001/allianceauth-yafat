@@ -1,18 +1,29 @@
-"""
-Versioned static URLs to break browser caches when changing the app version.
-"""
+"""AFAT template tags and filters."""
+
+# Third Party
+from sri.templatetags import sri
 
 # Django
-from django.template.defaulttags import register
+from django import template
+from django.conf import settings
+from django.forms.utils import flatatt
 from django.utils.translation import gettext as _
 
-# Alliance Auth
-from allianceauth.services.hooks import get_extension_logger
+register = template.Library()
 
-# Alliance Auth AFAT
-from afat.providers.applogger import AppLogger
 
-logger = AppLogger(my_logger=get_extension_logger(__name__))
+@register.simple_tag
+def afat_sri_attrs(path: str) -> str:
+    """Render integrity attributes with either generation of django-sri."""
+    if hasattr(sri, "sri_attrs"):
+        return sri.sri_attrs(path)
+
+    # AA 5 uses django-sri < 1, which provides the hash separately.
+    if not getattr(settings, "USE_SRI", not settings.DEBUG):
+        return ""
+    return flatatt(
+        {"integrity": sri.sri_integrity_static(path), "crossorigin": "anonymous"}
+    )
 
 
 @register.filter

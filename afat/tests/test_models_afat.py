@@ -6,16 +6,42 @@ Tests for the AFAT models
 from unittest.mock import patch
 
 # Django
-from django.db import IntegrityError
+from django.db import IntegrityError, connection
 from django.utils import timezone
 
 # Alliance Auth
 from allianceauth.eveonline.models import EveCharacter
 
 # Alliance Auth AFAT
-from afat.models import Doctrine, Fat, FatLink, FleetType, get_hash_on_save
+from afat.models import (
+    Doctrine,
+    EsiFleetAutoTracking,
+    Fat,
+    FatLink,
+    FleetType,
+    get_hash_on_save,
+)
 from afat.tests import BaseTestCase
 from afat.tests.fixtures.utils import create_user_from_evecharacter
+
+
+class TestCharacterRelations(BaseTestCase):
+    def test_migrated_foreign_keys_follow_aa_character_primary_key(self):
+        target = (EveCharacter._meta.db_table, EveCharacter._meta.pk.column)
+        with connection.cursor() as cursor:
+            for model in (Fat, FatLink, EsiFleetAutoTracking):
+                with self.subTest(model=model):
+                    constraints = connection.introspection.get_constraints(
+                        cursor, model._meta.db_table
+                    )
+                    self.assertIn(
+                        target,
+                        [
+                            info["foreign_key"]
+                            for info in constraints.values()
+                            if info["columns"] == ["character_id"]
+                        ],
+                    )
 
 
 class TestGetHashOnSave(BaseTestCase):

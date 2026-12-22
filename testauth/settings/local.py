@@ -8,6 +8,8 @@ Test settings
 # local.py settings
 # Every setting in base.py can be overloaded by redefining it here.
 
+from importlib.util import find_spec
+
 from .base import *
 
 PACKAGE = "afat"
@@ -55,10 +57,13 @@ if os.environ.get("USE_MYSQL", True) is True:
 # Add any additional apps to this list.
 INSTALLED_APPS += [
     PACKAGE,
-    "fittings",
     "eve_sde",
-    "securegroups",
 ]
+
+# The AA6 test extra omits plugins that depend on pre-squash AA migrations.
+for app in ("fittings", "securegroups"):
+    if find_spec(app):
+        INSTALLED_APPS.append(app)
 
 INSTALLED_APPS = ["modeltranslation"] + INSTALLED_APPS
 # By default, apps are prevented from having public views for security reasons.

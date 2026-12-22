@@ -2,7 +2,11 @@
 Test checks for installed modules we might use
 """
 
+# Standard Library
+from unittest import skipUnless
+
 # Django
+from django.apps import apps
 from django.test import modify_settings
 
 # Alliance Auth AFAT
@@ -42,7 +46,7 @@ class TestModulesInstalled(BaseTestCase):
 
         self.assertFalse(expr=fittings_installed())
 
-    @modify_settings(INSTALLED_APPS={"append": "fittings"})
+    @skipUnless(apps.is_installed("fittings"), "Requires Fittings")
     def test_for_fittings_installed_when_installed(self):
         """
         Test for fittings_installed when it is installed.
@@ -64,7 +68,7 @@ class TestModulesInstalled(BaseTestCase):
 
         self.assertFalse(expr=securegroups_installed())
 
-    @modify_settings(INSTALLED_APPS={"append": "securegroups"})
+    @skipUnless(apps.is_installed("securegroups"), "Requires Secure Groups")
     def test_for_securegroups_installed_when_installed(self):
         """
         Test for securegroups when it is installed.
@@ -115,7 +119,7 @@ class TestModulesInstalled(BaseTestCase):
         )
         self.assertFalse(expr=use_fittings_module_for_doctrines())
 
-    @modify_settings(INSTALLED_APPS={"append": "fittings"})
+    @skipUnless(apps.is_installed("fittings"), "Requires Fittings")
     def test_for_use_fittings_module_for_doctrines_when_fittings_installed_and_enabled(
         self,
     ):
@@ -135,7 +139,7 @@ class TestModulesInstalled(BaseTestCase):
         )
         self.assertTrue(expr=use_fittings_module_for_doctrines())
 
-    @modify_settings(INSTALLED_APPS={"append": "fittings"})
+    @skipUnless(apps.is_installed("fittings"), "Requires Fittings")
     def test_for_use_fittings_module_for_doctrines_when_fittings_installed_but_not_enabled(
         self,
     ):

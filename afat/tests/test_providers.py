@@ -4,10 +4,12 @@ Test for the providers module.
 
 # Standard Library
 import logging
+from datetime import datetime, timezone
 from unittest.mock import MagicMock
 
 # Third Party
 from aiopenapi3 import ContentTypeError, RequestError
+from pydantic import BaseModel
 
 # Alliance Auth
 from esi.exceptions import HTTPClientError, HTTPNotModified
@@ -63,11 +65,21 @@ class TestESIHandlerResult(BaseTestCase):
     """
 
     def test_fetches_fleet_roster_without_shared_caching(self):
-        operation = MagicMock()
-        member = {"character_id": 1}
-        operation.result.return_value = [MagicMock(dict=lambda: member)]
+        class FleetMember(BaseModel):
+            character_id: int
+            join_time: datetime
 
-        self.assertEqual(ESIHandler.fleet_roster(operation), [member])
+        operation = MagicMock()
+        operation.result.return_value = [
+            FleetMember(
+                character_id=2123456101,
+                join_time=datetime(2026, 1, 1, tzinfo=timezone.utc),
+            )
+        ]
+        self.assertEqual(
+            ESIHandler.fleet_roster(operation),
+            [{"character_id": 2123456101, "join_time": "2026-01-01T00:00:00Z"}],
+        )
 
         operation.result.assert_called_once_with(
             use_etag=False,

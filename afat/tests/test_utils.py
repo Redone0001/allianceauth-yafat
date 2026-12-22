@@ -104,7 +104,8 @@ class TestGetOrCreateCorporationInfo(BaseTestCase):
 
     @patch("afat.utils.logger.info")
     @patch(
-        "allianceauth.eveonline.models.EveCorporationInfo.objects.create_corporation"
+        "allianceauth.eveonline.models.EveCorporationInfo.objects.create_corporation",
+        autospec=True,
     )
     def test_creates_new_corporation_info_when_not_found(
         self, mock_create_corporation, mock_logger
@@ -130,6 +131,7 @@ class TestGetOrCreateCorporationInfo(BaseTestCase):
         ):
             result = get_or_create_corporation_info(corporation_id=67890)
 
+            mock_create_corporation.assert_called_once_with(corporation_id=67890)
             self.assertEqual(result.corporation_id, 67890)
             self.assertEqual(result.corporation_name, "Test Corporation")
             mock_logger.assert_called_once_with(
@@ -206,7 +208,7 @@ class TestGetOrCreateCharacter(BaseTestCase):
         self.assertEqual(character.character_id, 11111)
 
     @patch("afat.utils.esi", new=MagicMock())
-    @patch("afat.utils.EveCorporationInfo.objects.create_corporation")
+    @patch("afat.utils.EveCorporationInfo.objects.create_corporation", autospec=True)
     @patch("afat.utils.EveCorporationInfo.objects.filter")
     @patch("afat.utils.EveCharacter.objects.get")
     @patch("afat.utils.EveCharacter.objects.create_character")
@@ -247,7 +249,7 @@ class TestGetOrCreateCharacter(BaseTestCase):
         character = get_or_create_character(character_id=22222)
 
         self.assertEqual(character.character_name, "NewChar")
-        mock_create_corp.assert_called_once_with(corp_id=33333)
+        mock_create_corp.assert_called_once_with(corporation_id=33333)
 
     @patch("afat.utils.esi", new=MagicMock())
     @patch("afat.utils.EveAllianceInfo.objects.create_alliance")

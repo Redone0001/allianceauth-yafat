@@ -117,7 +117,7 @@ def get_or_create_character(
                 corporation_id=character.corporation_id
             ).exists():
                 EveCorporationInfo.objects.create_corporation(
-                    corp_id=character.corporation_id
+                    corporation_id=character.corporation_id
                 )
     else:
         character = eve_character[0]
@@ -141,7 +141,7 @@ def get_or_create_corporation_info(corporation_id: int) -> EveCorporationInfo:
         )
     except EveCorporationInfo.DoesNotExist:
         eve_corporation_info = EveCorporationInfo.objects.create_corporation(
-            corp_id=corporation_id
+            corporation_id=corporation_id
         )
 
         logger.info(

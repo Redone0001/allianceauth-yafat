@@ -6,12 +6,14 @@ Test access to the AFAT module
 from http import HTTPStatus
 
 # Django
+from django.test import RequestFactory
 from django.urls import reverse
 
 # Alliance Auth
 from allianceauth.eveonline.models import EveCharacter
 
 # Alliance Auth AFAT
+from afat.auth_hooks import register_menu
 from afat.tests import BaseTestCase
 from afat.tests.fixtures.utils import create_user_from_evecharacter
 
@@ -42,6 +44,15 @@ class TestAccesss(BaseTestCase):
             character_id=cls.character_1002.character_id,
             permissions=["afat.basic_access"],
         )
+
+    def test_menu_links_to_dashboard_only_with_basic_access(self):
+        url = reverse("afat:dashboard")
+        request = RequestFactory().get(url)
+        menu = register_menu()
+        request.user = self.user_without_access
+        self.assertEqual(menu.render(request), "")
+        request.user = self.user_with_basic_access
+        self.assertIn(f'href="{url}"', menu.render(request))
 
     def test_should_show_afat_dashboard_for_user_with_basic_access(self):
         """

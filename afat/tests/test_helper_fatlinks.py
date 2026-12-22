@@ -1,7 +1,9 @@
 # Standard Library
+from unittest import skipUnless
 from unittest.mock import MagicMock, patch
 
 # Django
+from django.apps import apps
 from django.test import TestCase
 
 # Alliance Auth AFAT
@@ -13,6 +15,7 @@ class TestGetDoctrines(TestCase):
     Test get_doctrines function
     """
 
+    @skipUnless(apps.is_installed("fittings"), "Requires Fittings")
     @patch("afat.helper.fatlinks.use_fittings_module_for_doctrines", return_value=True)
     @patch("fittings.models.Doctrine.objects")
     @patch("fittings.models.Fitting.objects")
@@ -55,6 +58,7 @@ class TestGetDoctrines(TestCase):
         result = get_doctrines()
         self.assertEqual(list(result), ["Doctrine1", "Doctrine2"])
 
+    @skipUnless(apps.is_installed("fittings"), "Requires Fittings")
     @patch("afat.helper.fatlinks.use_fittings_module_for_doctrines", return_value=True)
     @patch("afat.models.Doctrine.objects")
     @patch("fittings.models.Fitting.objects")

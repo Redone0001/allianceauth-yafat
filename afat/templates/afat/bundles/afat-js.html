@@ -1,3 +1,5 @@
-{% load sri %}
+{% load afat static %}
 
-{% sri_static "afat/javascript/afat.min.js" %}
+{% with asset="afat/javascript/afat.min.js" %}
+    <script src="{% static asset %}"{% afat_sri_attrs asset %}></script>
+{% endwith %}

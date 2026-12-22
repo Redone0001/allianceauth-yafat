@@ -231,6 +231,8 @@ class TestStatistics(BaseTestCase):
         self.assertEqual(corp.context["fats_per_year"], 4)
         corp_month = stats("corporation", 2001, 2020, 4)
         self.assertEqual(corp_month.context["main_chars"][1002]["fats"], 1)
+        self.assertContains(corp_month, 'data-character-id="1002"')
+        self.assertContains(corp_month, details.request["PATH_INFO"])
         self.assertEqual(corp_month.context["data_time"][1], [4] + [0] * 23)
 
         alliance = stats("alliance", 3001, 2020)
